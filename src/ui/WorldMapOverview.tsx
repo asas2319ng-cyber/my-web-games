@@ -305,7 +305,7 @@ export function WorldMapOverview() {
           <div className="flex items-center justify-between rounded-xl border border-amber-900/40 bg-[#120e1c] px-3 py-2 text-[11px] text-amber-200/75">
             <span className="inline-flex items-center gap-1.5">
               <MapPin className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
-              Click any town or diamond to inspect roster & warp
+              Click any town or diamond to inspect roster &amp; warp
             </span>
             <span className="font-mono text-amber-300">{world.dungeonZones.length} Dungeons</span>
           </div>
@@ -314,3 +314,5 @@ export function WorldMapOverview() {
     </div>
   );
 }
+
+export default WorldMapOverview;

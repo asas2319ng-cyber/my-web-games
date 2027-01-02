@@ -1,18 +1,29 @@
 import { DBSchema, IDBPDatabase, openDB } from 'idb';
-import { WorldSavePayloadSchema } from '@/data/schemas/worldSchema';
+import { ClockState } from '@/core';
+import { NpcSaveDelta, ReputationSaveState } from '@/data/schemas/npcPhase3Schema';
+import {
+  AnyWorldSavePayloadSchema,
+  WorldSavePayloadSchema,
+} from '@/data/schemas/worldSchema';
 import { extractWorldMacroMetadata } from '@/world/generation/MacroWorldGenerator';
 import { ChunkStreamManager } from '@/world/streaming/ChunkStreamManager';
 import { WaystoneSystem } from '@/world/travel/WaystoneSystem';
-import { MacroWorld, TileCoord, WorldSavePayload } from '@/world/types';
+import {
+  MacroWorld,
+  TileCoord,
+  WorldSavePayload,
+  WorldSavePayloadV1,
+} from '@/world/types';
 
 export const WORLD_DB_NAME = 'living-world-v3-db';
-export const WORLD_DB_VERSION = 1;
+export const WORLD_DB_VERSION = 2;
 export const WORLD_SAVES_STORE = 'world_saves';
+export const WORLD_SAVE_SCHEMA_VERSION = 2 as const;
 
 interface LivingWorldDbSchema extends DBSchema {
   world_saves: {
     key: string;
-    value: WorldSavePayload;
+    value: WorldSavePayload | WorldSavePayloadV1;
   };
 }
 
@@ -38,8 +49,31 @@ function openWorldDatabase(dbName = WORLD_DB_NAME): Promise<IDBPDatabase<LivingW
 }
 
 /**
- * Builds a compact, Zod-validated WorldSavePayload containing only:
- * World Seed + Macro Metadata + Chunk Deltas + Unlocked Waystones + Player Position.
+ * Validates and migrates any supported save payload (Schema v1 or v2) into Schema v2.
+ * Schema v1 saves seamlessly gain empty npcDeltas while preserving seed, deltas, and waystones.
+ */
+export function migrateWorldSavePayload(raw: unknown): WorldSavePayload {
+  const parsed = AnyWorldSavePayloadSchema.parse(raw);
+  if (parsed.schemaVersion === 2) {
+    return parsed as WorldSavePayload;
+  }
+
+  const migrated: WorldSavePayload = {
+    schemaVersion: 2,
+    slotId: parsed.slotId,
+    savedAtIso: parsed.savedAtIso,
+    metadata: parsed.metadata,
+    playerPosition: parsed.playerPosition,
+    unlockedWaystoneIds: parsed.unlockedWaystoneIds,
+    chunkDeltas: parsed.chunkDeltas as WorldSavePayload['chunkDeltas'],
+    npcDeltas: {},
+  };
+  return WorldSavePayloadSchema.parse(migrated) as WorldSavePayload;
+}
+
+/**
+ * Builds a compact, Zod-validated Schema v2 WorldSavePayload containing:
+ * World Seed + Macro Metadata + Chunk Deltas + Compact NPC Deltas + Reputation + Unlocked Waystones + Player Position.
  */
 export function serializeWorldState(params: {
   readonly slotId: string;
@@ -47,10 +81,13 @@ export function serializeWorldState(params: {
   readonly playerPosition: TileCoord;
   readonly streamManager: ChunkStreamManager;
   readonly waystoneSystem: WaystoneSystem;
+  readonly npcDeltas?: Record<string, NpcSaveDelta>;
+  readonly reputationDelta?: ReputationSaveState;
+  readonly clockState?: ClockState;
   readonly savedAtIso?: string;
 }): WorldSavePayload {
   const payload: WorldSavePayload = {
-    schemaVersion: 1,
+    schemaVersion: WORLD_SAVE_SCHEMA_VERSION,
     slotId: params.slotId,
     savedAtIso: params.savedAtIso ?? new Date().toISOString(),
     metadata: extractWorldMacroMetadata(params.world),
@@ -60,13 +97,16 @@ export function serializeWorldState(params: {
     },
     unlockedWaystoneIds: [...params.waystoneSystem.getUnlockedIds()],
     chunkDeltas: params.streamManager.exportChunkDeltas(),
+    npcDeltas: params.npcDeltas ?? {},
+    ...(params.reputationDelta !== undefined ? { reputationDelta: params.reputationDelta } : {}),
+    ...(params.clockState !== undefined ? { clockState: params.clockState } : {}),
   };
 
   WorldSavePayloadSchema.parse(payload);
   return payload;
 }
 
-export function estimateSaveSizeBytes(payload: WorldSavePayload): number {
+export function estimateSaveSizeBytes(payload: WorldSavePayload | WorldSavePayloadV1): number {
   const serialized = JSON.stringify(payload);
   return new TextEncoder().encode(serialized).byteLength;
 }
@@ -84,6 +124,17 @@ export async function saveWorldToIndexedDB(
   };
 }
 
+/**
+ * Persists a raw payload (including legacy v1 fixtures during migration testing) to IndexedDB.
+ */
+export async function saveRawWorldPayloadToIndexedDB(
+  payload: WorldSavePayload | WorldSavePayloadV1,
+  dbName = WORLD_DB_NAME
+): Promise<void> {
+  const db = await openWorldDatabase(dbName);
+  await db.put(WORLD_SAVES_STORE, payload);
+}
+
 export async function loadWorldFromIndexedDB(
   slotId: string,
   dbName = WORLD_DB_NAME
@@ -93,7 +144,7 @@ export async function loadWorldFromIndexedDB(
   if (raw === undefined) {
     return null;
   }
-  return WorldSavePayloadSchema.parse(raw) as WorldSavePayload;
+  return migrateWorldSavePayload(raw);
 }
 
 export async function listWorldSavesInIndexedDB(
@@ -101,7 +152,7 @@ export async function listWorldSavesInIndexedDB(
 ): Promise<readonly WorldSavePayload[]> {
   const db = await openWorldDatabase(dbName);
   const all = await db.getAll(WORLD_SAVES_STORE);
-  return all.map((entry) => WorldSavePayloadSchema.parse(entry) as WorldSavePayload);
+  return all.map((entry) => migrateWorldSavePayload(entry));
 }
 
 export async function deleteWorldSaveFromIndexedDB(

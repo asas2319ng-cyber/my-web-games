@@ -1,4 +1,9 @@
 import { z } from 'zod';
+import { ClockStateSchema } from '@/core/clock/SimulationClock';
+import {
+  NpcSaveDeltaSchema,
+  ReputationSaveStateSchema,
+} from '@/data/schemas/npcPhase3Schema';
 import {
   BIOME_TYPES,
   CHUNK_SIZE,
@@ -134,7 +139,7 @@ export const WorldMacroMetadataSchema = z.object({
   dungeonZoneCount: z.number().int().min(1),
 });
 
-export const WorldSavePayloadSchema = z.object({
+export const WorldSavePayloadV1Schema = z.object({
   schemaVersion: z.literal(1),
   slotId: z.string().min(1),
   savedAtIso: z.string().min(1),
@@ -144,4 +149,23 @@ export const WorldSavePayloadSchema = z.object({
   chunkDeltas: z.record(ChunkKeySchema, ChunkDeltaSchema),
 });
 
+export const WorldSavePayloadSchema = z.object({
+  schemaVersion: z.literal(2),
+  slotId: z.string().min(1),
+  savedAtIso: z.string().min(1),
+  metadata: WorldMacroMetadataSchema,
+  playerPosition: TileCoordSchema,
+  unlockedWaystoneIds: z.array(z.string().min(1)),
+  chunkDeltas: z.record(ChunkKeySchema, ChunkDeltaSchema),
+  npcDeltas: z.record(z.string().min(1), NpcSaveDeltaSchema),
+  reputationDelta: ReputationSaveStateSchema.optional(),
+  clockState: ClockStateSchema.optional(),
+});
+
+export const AnyWorldSavePayloadSchema = z.discriminatedUnion('schemaVersion', [
+  WorldSavePayloadV1Schema,
+  WorldSavePayloadSchema,
+]);
+
+export type ValidatedWorldSavePayloadV1 = z.infer<typeof WorldSavePayloadV1Schema>;
 export type ValidatedWorldSavePayload = z.infer<typeof WorldSavePayloadSchema>;

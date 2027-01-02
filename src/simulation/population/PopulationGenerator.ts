@@ -38,6 +38,13 @@ import {
   PopulationWorldState,
   SettlementRosterSummary,
 } from '@/simulation/population/types';
+import {
+  createInitialEmotionState,
+  generateNpcPersonalGoals,
+  generateNpcPersonality,
+  generateNpcTastes,
+} from '@/simulation/npc/PersonalitySystem';
+import { createInitialNpcMemoryBank } from '@/simulation/npc/MemorySystem';
 
 function createEmptyRaceCounts(): Record<RaceId, number> {
   return {
@@ -239,17 +246,25 @@ function pickInitialTileForLocation(
   const isOpenArea =
     location.kind === 'Plaza' ||
     location.kind === 'FarmPlot' ||
-    location.kind === 'HarborDock';
-  const baseX = isOpenArea
-    ? location.bounds.x + Math.floor(location.bounds.width * 0.5)
-    : location.doorTile.x;
-  const baseY = isOpenArea
-    ? location.bounds.y + Math.floor(location.bounds.height * 0.5)
-    : location.doorTile.y + 1;
+    location.kind === 'HarborDock' ||
+    location.kind === 'WaystoneShrine';
+  if (isOpenArea) {
+    const cx = location.bounds.x + Math.floor(location.bounds.width * 0.5);
+    const cy = location.bounds.y + Math.floor(location.bounds.height * 0.5);
+    const maxDx = Math.max(1, Math.floor(location.bounds.width * 0.5) - 1);
+    const maxDy = Math.max(1, Math.floor(location.bounds.height * 0.5) - 1);
+    const dx = Math.max(-maxDx, Math.min(maxDx, offset.x));
+    const dy = Math.max(-maxDy, Math.min(maxDy, offset.y));
+    return {
+      x: Math.max(2, Math.min(worldWidth - 3, cx + dx)),
+      y: Math.max(2, Math.min(worldHeight - 3, cy + dy)),
+    };
+  }
 
-  // Keep comfortably inside world bounds and close to settlement cross-streets
-  const x = Math.max(2, Math.min(worldWidth - 3, baseX + offset.x));
-  const y = Math.max(2, Math.min(worldHeight - 3, baseY + offset.y));
+  const spreadX = Math.max(-2, Math.min(2, offset.x));
+  const spreadY = Math.max(1, Math.min(2, Math.abs(offset.y) || 1));
+  const x = Math.max(2, Math.min(worldWidth - 3, location.doorTile.x + spreadX));
+  const y = Math.max(2, Math.min(worldHeight - 3, location.doorTile.y + spreadY));
 
   if (!Number.isFinite(x) || !Number.isFinite(y)) {
     return { x: settlementCenter.x, y: settlementCenter.y };
@@ -444,6 +459,27 @@ export function generateWorldPopulation(world: MacroWorld): PopulationWorldState
         world.heightTiles
       );
 
+      const mindRng = sRng.fork(`mind:${npcId}`);
+      const regionName = world.regionById.get(settlement.regionId)?.name ?? 'Greenvale Heartland';
+      const personality = generateNpcPersonality(raceId, occId, resolvedStage, mindRng);
+      const tastes = generateNpcTastes(raceId, occId, personality, mindRng);
+      const emotions = createInitialEmotionState(personality, mindRng);
+      const goals = generateNpcPersonalGoals(
+        occId,
+        personality,
+        resolvedStage,
+        settlement.name,
+        mindRng
+      );
+      const memory = createInitialNpcMemoryBank({
+        npcId,
+        raceId,
+        occupationId: occId,
+        settlementName: settlement.name,
+        regionName,
+        rng: mindRng,
+      });
+
       const descriptor: NpcRosterDescriptor = {
         id: npcId,
         givenName: nameObj.givenName,
@@ -472,8 +508,23 @@ export function generateWorldPopulation(world: MacroWorld): PopulationWorldState
           social: sRng.nextInt(60, 92),
           mood: sRng.nextInt(70, 96),
         },
+        personality,
+        tastes,
+        emotions,
+        goals,
+        memory,
         currentActivity: morningSlot.activity,
         currentScheduleLabel: morningSlot.label,
+        currentUtilityAction:
+          morningSlot.activity === 'sleeping'
+            ? 'sleep_night'
+            : morningSlot.activity === 'patrolling'
+              ? 'patrol_guard'
+              : 'work_duty',
+        currentUtilityActionStartMinute: DAY_START_MINUTE,
+        currentUtilityReason: `Morning routine: ${morningSlot.label}`,
+        currentUtilityScore: 0.72,
+        isDeltaDirty: false,
         lodTier: 3,
         travelRoute: null,
         lastSimulatedMinute: DAY_START_MINUTE,

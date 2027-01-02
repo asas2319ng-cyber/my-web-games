@@ -135,4 +135,62 @@ describe('MacroWorldGenerator & ChunkGenerator', () => {
     const spawnTile = chunk.tiles[ly * CHUNK_SIZE + lx];
     expect(spawnTile?.walkable).toBe(true);
   });
+
+  it('never places houses or non-dock settlement buildings overlapping water or rivers across all settlements', () => {
+    const world = generateMacroWorld({
+      seed: 'living-world-v3-hearth',
+      targetSettlementCount: 78,
+    });
+    const noisePack = createGeographyNoise(world.seed);
+    const geo = {
+      widthTiles: world.widthTiles,
+      heightTiles: world.heightTiles,
+      continents: world.continents,
+      regions: world.regions,
+      mountainRanges: world.mountainRanges,
+      ...noisePack,
+    };
+
+    const isRiverTile = (wx: number, wy: number): boolean => {
+      for (const river of world.rivers) {
+        const halfWidthSq = (river.widthTiles * 0.5) ** 2;
+        for (let i = 0; i < river.points.length - 1; i += 1) {
+          const a = river.points[i];
+          const b = river.points[i + 1];
+          if (a === undefined || b === undefined) continue;
+          const vx = b.x - a.x;
+          const vy = b.y - a.y;
+          const lenSq = vx * vx + vy * vy;
+          const t = lenSq <= 1e-6 ? 0 : Math.min(1, Math.max(0, ((wx - a.x) * vx + (wy - a.y) * vy) / lenSq));
+          const dx = wx - (a.x + t * vx);
+          const dy = wy - (a.y + t * vy);
+          if (dx * dx + dy * dy <= halfWidthSq) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    let checkedBuildings = 0;
+    let waterOverlaps = 0;
+
+    for (const settlement of world.settlements) {
+      for (const loc of settlement.locations) {
+        if (loc.kind === 'HarborDock') continue;
+        checkedBuildings += 1;
+        for (let ty = loc.bounds.y; ty < loc.bounds.y + loc.bounds.height; ty += 1) {
+          for (let tx = loc.bounds.x; tx < loc.bounds.x + loc.bounds.width; tx += 1) {
+            const sample = sampleGeography(tx, ty, geo);
+            if (sample.isWater || isRiverTile(tx, ty)) {
+              waterOverlaps += 1;
+            }
+          }
+        }
+      }
+    }
+
+    expect(checkedBuildings).toBeGreaterThan(450);
+    expect(waterOverlaps).toBe(0);
+  });
 });

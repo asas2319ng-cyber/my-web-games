@@ -22,6 +22,10 @@ import {
   TileCoord,
 } from '@/world/types';
 import {
+  consolidateNpcMemoriesOvernight,
+  recordNpcMemory,
+} from '@/simulation/npc/MemorySystem';
+import {
   NpcRosterDescriptor,
   OvernightPopulationReport,
   PopulationWorldState,
@@ -390,6 +394,9 @@ export function runOvernightPopulationPass(params: {
   let birthdaysCelebrated = 0;
   let stageTransitions = 0;
   let travelersAdvanced = 0;
+  let memoriesPromoted = 0;
+  let memoriesDecayed = 0;
+  let dialoguesPruned = 0;
 
   for (const npc of population.allNpcs) {
     // 1. Sleep energy recovery & morning refreshment
@@ -411,7 +418,18 @@ export function runOvernightPopulationPass(params: {
     npc.needs.social = clamp0100(Math.max(55, npc.needs.social + 6));
     npc.needs.mood = clamp0100(Math.max(68, npc.needs.mood + 10));
 
-    // 2. 28-Day Seasonal Birthday & Aging progression
+    // 2. Two-Tier Memory Overnight Consolidation & 5-Day Dialogue Pruning
+    const memReport = consolidateNpcMemoriesOvernight(
+      npc.memory,
+      npc.emotions,
+      npc.personality,
+      transition
+    );
+    memoriesPromoted += memReport.promotedCount;
+    memoriesDecayed += memReport.decayedCount;
+    dialoguesPruned += memReport.prunedDialoguesCount;
+
+    // 3. 28-Day Seasonal Birthday & Aging progression
     if (
       npc.birthday.day === transition.toDay &&
       npc.birthday.season === transition.toSeason
@@ -424,9 +442,26 @@ export function runOvernightPopulationPass(params: {
         stageTransitions += 1;
       }
       npc.needs.mood = clamp0100(npc.needs.mood + 14);
+      recordNpcMemory(
+        npc.memory,
+        npc.id,
+        {
+          day: transition.toDay,
+          season: transition.toSeason,
+          year: transition.toYear,
+          totalDayStamp: transition.totalDaysElapsed,
+          category: 'birthday',
+          summary: `Celebrated my ${npc.ageYears}th birthday on Day ${transition.toDay} of ${transition.toSeason}!`,
+          subjectId: npc.homeSettlementId,
+          importance: 7,
+          emotionalValence: 75,
+          emotionTag: 'joy',
+        },
+        npc.emotions
+      );
     }
 
-    // 3. Advance active inter-city travelers cleanly if mid-route overnight
+    // 4. Advance active inter-city travelers cleanly if mid-route overnight
     if (npc.travelRoute !== null) {
       const dest = world.settlementById.get(npc.travelRoute.destinationSettlementId);
       if (dest !== undefined) {
@@ -436,7 +471,7 @@ export function runOvernightPopulationPass(params: {
       }
     }
 
-    // 4. Morning 06:00 Reset
+    // 5. Morning 06:00 Reset
     const morningDest = resolveScheduleDestination(npc, DAY_START_MINUTE, world);
     npc.currentSettlementId = morningDest.settlementId;
     npc.currentLocationId = morningDest.locationId;
@@ -444,6 +479,14 @@ export function runOvernightPopulationPass(params: {
     npc.tilePosition.y = morningDest.targetTile.y;
     npc.currentActivity = morningDest.slot.activity;
     npc.currentScheduleLabel = morningDest.slot.label;
+    npc.currentUtilityAction =
+      morningDest.slot.activity === 'sleeping'
+        ? 'sleep_night'
+        : morningDest.slot.activity === 'patrolling'
+          ? 'patrol_guard'
+          : 'work_duty';
+    npc.currentUtilityActionStartMinute = DAY_START_MINUTE;
+    npc.currentUtilityReason = `Morning routine: ${morningDest.slot.label}`;
     npc.lastSimulatedMinute = DAY_START_MINUTE;
     npc.lastUpdatedDay = transition.totalDaysElapsed;
   }
@@ -453,6 +496,9 @@ export function runOvernightPopulationPass(params: {
     birthdaysCelebrated,
     stageTransitions,
     travelersAdvanced,
+    memoriesPromoted,
+    memoriesDecayed,
+    dialoguesPruned,
     dayNumber: transition.toDay,
     season: transition.toSeason,
     year: transition.toYear,

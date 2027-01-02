@@ -40,6 +40,10 @@ import {
   runOvernightPopulationPass,
 } from '@/simulation/npc/ScheduleSystem';
 import {
+  NpcSaveDelta,
+  ReputationSaveState,
+} from '@/data/schemas/npcPhase3Schema';
+import {
   AStarPathfinder,
   WalkabilityGrid,
   findNearestWalkableTile,
@@ -48,6 +52,22 @@ import {
   HierarchicalPathfinder,
   samplePositionAlongWaypoints,
 } from '@/simulation/navigation/HierarchicalPathfinder';
+import { evaluateUtilityDecision } from '@/simulation/npc/UtilityAI';
+import { recordNpcMemory } from '@/simulation/npc/MemorySystem';
+import {
+  GiftInteractionResult,
+  PLAYER_SUBJECT_ID,
+  RelationshipGraph,
+  RelationshipUpdateResult,
+  SocialSeedCandidate,
+} from '@/simulation/relationships/RelationshipGraph';
+import { ReputationSystem } from '@/simulation/relationships/ReputationSystem';
+import {
+  DialogueTopicId,
+  DialogueTurn,
+  OtherNpcSocialContext,
+  generateDialogueTurn,
+} from '@/simulation/dialogue/DialogueEngine';
 
 const NPC_WALK_TILES_PER_REAL_SECOND = 2.6;
 const NPC_TRAVEL_TILES_PER_GAME_MINUTE = 0.85;
@@ -131,6 +151,8 @@ export class LodSimulationManager {
   readonly population: PopulationWorldState;
   readonly localPathfinder: AStarPathfinder;
   readonly roadPathfinder: HierarchicalPathfinder;
+  readonly relationships: RelationshipGraph;
+  readonly reputation: ReputationSystem;
 
   private readonly streamManager: ChunkStreamManager;
   private readonly walkabilityGrid: WalkabilityGrid;
@@ -166,11 +188,27 @@ export class LodSimulationManager {
     this.population = populationOverride ?? generateWorldPopulation(world);
     this.localPathfinder = new AStarPathfinder();
     this.roadPathfinder = new HierarchicalPathfinder(world);
+    this.relationships = new RelationshipGraph();
+    this.reputation = new ReputationSystem();
     this.walkabilityGrid = {
       widthTiles: world.widthTiles,
       heightTiles: world.heightTiles,
       getTileAt: (x, y) => this.streamManager.getTileAt(x, y),
     };
+
+    // Deterministically seed NPC <-> NPC village social webs (Family, Colleague, Master/Disciple, Friend, Rival)
+    const bySettlement = new Map<SettlementId, SocialSeedCandidate[]>();
+    for (const [settlementId, roster] of this.population.rosterBySettlement.entries()) {
+      const candidates: SocialSeedCandidate[] = [];
+      for (const npcId of roster.npcIds) {
+        const npc = this.population.npcById.get(npcId);
+        if (npc !== undefined) {
+          candidates.push(npc);
+        }
+      }
+      bySettlement.set(settlementId, candidates);
+    }
+    this.relationships.seedSettlementSocialWebs(bySettlement, world.seed);
 
     // Seed initial planned road routes for inter-settlement travelers deterministically
     const routeRng = new SeededRNG(`${world.seed}::initial-traveler-routes`);
@@ -331,13 +369,20 @@ export class LodSimulationManager {
       );
     }
 
-    // 2. Tier 1 (Preload Ring / Same Settlement): update location & needs every 10 game minutes
+    // 2. Utility AI refresh for Tier 0 & Tier 1 + Preload Ring update every 10 game minutes
     if (tenMinuteBucket !== this.lastTenMinuteBucket) {
       const elapsedMinutes = Math.max(10, (tenMinuteBucket - this.lastTenMinuteBucket) * 10);
       this.lastTenMinuteBucket = tenMinuteBucket;
+      for (const npcId of this.tier0Ids) {
+        const npc = this.population.npcById.get(npcId);
+        if (npc !== undefined) {
+          this.refreshUtilityDecision(npc, minuteOfDay, rng);
+        }
+      }
       for (const npcId of this.tier1Ids) {
         const npc = this.population.npcById.get(npcId);
         if (npc !== undefined) {
+          this.refreshUtilityDecision(npc, minuteOfDay, rng);
           this.updateTier1Descriptor(npc, minuteOfDay, elapsedMinutes, rng);
         }
       }
@@ -522,6 +567,326 @@ export class LodSimulationManager {
       settlementId: this.lastPlayerSettlementId,
       regionId: this.lastPlayerRegionId,
     };
+  }
+
+  getNpcSocialCircleDetails(npcId: NpcId): readonly OtherNpcSocialContext[] {
+    const edges = this.relationships.getNpcSocialCircle(npcId);
+    const results: OtherNpcSocialContext[] = [];
+    for (const edge of edges) {
+      const other = this.population.npcById.get(edge.targetId as NpcId);
+      if (other !== undefined) {
+        results.push({ npc: other, edge });
+      }
+    }
+    return results;
+  }
+
+  /**
+   * Executes a live offline multi-turn conversation turn with an NPC, updating
+   * Relationship axes, Short-Term Memory, anti-repeat dialogue history, and delta tracking.
+   */
+  converseWithNpc(params: {
+    readonly npcId: NpcId;
+    readonly topic: DialogueTopicId;
+    readonly clock: ClockSnapshot;
+    readonly weather: string;
+    readonly tomorrowWeather: string;
+    readonly recentChronicleRumor?: string;
+    readonly rng: SeededRNG;
+  }): {
+    readonly turn: DialogueTurn;
+    readonly relationship: RelationshipUpdateResult | null;
+  } | null {
+    const npc = this.population.npcById.get(params.npcId);
+    if (npc === undefined) return null;
+
+    const settlement =
+      this.world.settlementById.get(npc.currentSettlementId) ??
+      this.world.settlementById.get(npc.homeSettlementId) ??
+      this.world.settlements[0];
+    if (settlement === undefined) return null;
+
+    const region = this.world.regionById.get(settlement.regionId) ?? this.world.regions[0];
+    if (region === undefined) return null;
+
+    const workplace = settlement.locations.find((l) => l.id === npc.workplaceLocationId);
+    const socialCircle = this.getNpcSocialCircleDetails(npc.id);
+    const playerEdge = this.relationships.getPlayerRelationship(npc.id);
+    const settlementRep = this.reputation.getSettlementReputation(settlement.id);
+
+    const turn = generateDialogueTurn({
+      topic: params.topic,
+      speaker: {
+        npc,
+        personality: npc.personality,
+        tastes: npc.tastes,
+        emotions: npc.emotions,
+        goals: npc.goals,
+        memory: npc.memory,
+        playerRelationship: playerEdge,
+        socialCircle,
+      },
+      worldCtx: {
+        world: this.world,
+        clock: params.clock,
+        weather: params.weather,
+        tomorrowWeather: params.tomorrowWeather,
+        settlement,
+        region,
+        workplaceName: workplace?.name ?? `${settlement.name} Square`,
+        settlementReputation: settlementRep,
+        kingdomReputation: this.reputation.getKingdomReputation(),
+        playerSocialTier: this.reputation.getPlayerSocialTier(),
+        recentChronicleRumor: params.recentChronicleRumor,
+      },
+      rng: params.rng,
+    });
+
+    // Apply gentle organic bond gain & record daily conversation memory once per day
+    let relationshipUpdate: RelationshipUpdateResult | null = null;
+    if (params.topic === 'opening' || params.topic === 'daily_chat') {
+      const chattedToday = npc.memory.shortTerm.some(
+        (m) =>
+          m.category === 'conversation' &&
+          m.subjectId === PLAYER_SUBJECT_ID &&
+          m.totalDayStamp === params.clock.totalDaysElapsed
+      );
+      if (!chattedToday) {
+        relationshipUpdate = this.relationships.applyPlayerInteraction(
+          npc.id,
+          { friendship: 3, trust: 2, respect: 1 },
+          params.clock.totalDaysElapsed
+        );
+        this.reputation.adjustSettlementReputation(settlement.id, 1);
+        recordNpcMemory(
+          npc.memory,
+          npc.id,
+          {
+            day: params.clock.day,
+            season: params.clock.season,
+            year: params.clock.year,
+            totalDayStamp: params.clock.totalDaysElapsed,
+            category: 'conversation',
+            summary: `Shared a pleasant chat with the traveler in ${settlement.name} during ${params.weather}.`,
+            subjectId: PLAYER_SUBJECT_ID,
+            importance: 4,
+            emotionalValence: 30,
+            emotionTag: 'contentment',
+          },
+          npc.emotions
+        );
+      }
+    } else if (params.topic === 'lore_history' || params.topic === 'apprenticeship') {
+      relationshipUpdate = this.relationships.applyPlayerInteraction(
+        npc.id,
+        { respect: 2, friendship: 1 },
+        params.clock.totalDaysElapsed
+      );
+    }
+
+    npc.needs.social = Math.min(100, npc.needs.social + 4);
+    npc.isDeltaDirty = true;
+
+    return { turn, relationship: relationshipUpdate };
+  }
+
+  /**
+   * Gives an item to an NPC, evaluating Gift Preferences, updating Relationships, Reputation,
+   * Emotions, and Two-Tier Memory, and generating an in-character voiced Gift Reaction turn.
+   */
+  giveGiftToNpc(params: {
+    readonly npcId: NpcId;
+    readonly itemName: string;
+    readonly clock: ClockSnapshot;
+    readonly weather: string;
+    readonly tomorrowWeather: string;
+    readonly rng: SeededRNG;
+  }): {
+    readonly giftResult: GiftInteractionResult;
+    readonly turn: DialogueTurn;
+  } | null {
+    const npc = this.population.npcById.get(params.npcId);
+    if (npc === undefined) return null;
+
+    const settlement =
+      this.world.settlementById.get(npc.currentSettlementId) ??
+      this.world.settlementById.get(npc.homeSettlementId) ??
+      this.world.settlements[0];
+    if (settlement === undefined) return null;
+
+    const region = this.world.regionById.get(settlement.regionId) ?? this.world.regions[0];
+    if (region === undefined) return null;
+
+    const giftResult = this.relationships.applyPlayerGift({
+      npcId: npc.id,
+      npcName: npc.fullName,
+      tastes: npc.tastes,
+      memory: npc.memory,
+      emotions: npc.emotions,
+      itemName: params.itemName,
+      clock: params.clock,
+    });
+
+    const repDelta =
+      giftResult.reactionTier === 'loved'
+        ? 4
+        : giftResult.reactionTier === 'liked'
+          ? 2
+          : giftResult.reactionTier === 'disliked'
+            ? -2
+            : 1;
+    this.reputation.adjustSettlementReputation(settlement.id, repDelta);
+
+    const workplace = settlement.locations.find((l) => l.id === npc.workplaceLocationId);
+    const turn = generateDialogueTurn({
+      topic: 'gift_reaction',
+      speaker: {
+        npc,
+        personality: npc.personality,
+        tastes: npc.tastes,
+        emotions: npc.emotions,
+        goals: npc.goals,
+        memory: npc.memory,
+        playerRelationship: giftResult.relationship.edge,
+        socialCircle: this.getNpcSocialCircleDetails(npc.id),
+      },
+      worldCtx: {
+        world: this.world,
+        clock: params.clock,
+        weather: params.weather,
+        tomorrowWeather: params.tomorrowWeather,
+        settlement,
+        region,
+        workplaceName: workplace?.name ?? `${settlement.name} Square`,
+        settlementReputation: this.reputation.getSettlementReputation(settlement.id),
+        kingdomReputation: this.reputation.getKingdomReputation(),
+        playerSocialTier: this.reputation.getPlayerSocialTier(),
+      },
+      rng: params.rng,
+      giftContext: {
+        itemName: params.itemName,
+        reactionTier: giftResult.reactionTier,
+        milestoneReached: giftResult.relationship.milestoneReached,
+        newHeartTier: giftResult.relationship.edge.heartTier,
+      },
+    });
+
+    npc.isDeltaDirty = true;
+    return { giftResult, turn };
+  }
+
+  /**
+   * Exports a compact Save Schema v2 npcDeltas map containing ONLY NPCs whose
+   * memories, relationships, dialogue history, or states diverged from baseline.
+   */
+  exportNpcDeltas(): Record<string, NpcSaveDelta> {
+    const deltas: Record<string, NpcSaveDelta> = {};
+    for (const npc of this.population.allNpcs) {
+      const playerRel = this.relationships.exportPlayerEdgeIfDirty(npc.id);
+      const hasMemoryOrDialogue =
+        npc.memory.shortTerm.length > 0 ||
+        npc.memory.longTerm.length > 1 ||
+        npc.memory.recentDialogueIds.length > 0;
+
+      if (!npc.isDeltaDirty && playerRel === undefined && !hasMemoryOrDialogue) {
+        continue;
+      }
+
+      deltas[npc.id] = {
+        npcId: npc.id,
+        needs: { ...npc.needs },
+        emotions: { ...npc.emotions },
+        shortTermMemories: npc.memory.shortTerm.map((m) => ({ ...m })),
+        longTermMemories: npc.memory.longTerm.map((m) => ({ ...m })),
+        recentDialogueIds: npc.memory.recentDialogueIds.map((r) => ({ ...r })),
+        ...(playerRel !== undefined ? { playerRelationship: { ...playerRel, tags: [...playerRel.tags] } } : {}),
+        ageYears: npc.ageYears,
+        lifeStage: npc.lifeStage,
+        lastUtilityAction: npc.currentUtilityAction,
+        lastUpdatedDay: npc.lastUpdatedDay,
+      };
+    }
+    return deltas;
+  }
+
+  /**
+   * Applies compact Schema v2 npcDeltas + Reputation state onto deterministically regenerated NPCs.
+   */
+  applyNpcDeltas(
+    deltas: Readonly<Record<string, NpcSaveDelta>>,
+    reputationDelta?: ReputationSaveState
+  ): number {
+    this.reputation.restoreSaveState(reputationDelta);
+
+    let applied = 0;
+    for (const [npcKey, patch] of Object.entries(deltas)) {
+      const npc = this.population.npcById.get(npcKey as NpcId);
+      if (npc === undefined) continue;
+
+      if (patch.needs !== undefined) {
+        npc.needs = { ...patch.needs };
+      }
+      if (patch.emotions !== undefined) {
+        npc.emotions = { ...patch.emotions };
+      }
+      if (patch.shortTermMemories !== undefined) {
+        npc.memory.shortTerm = patch.shortTermMemories.map((m) => ({ ...m }));
+      }
+      if (patch.longTermMemories !== undefined) {
+        npc.memory.longTerm = patch.longTermMemories.map((m) => ({ ...m }));
+      }
+      if (patch.recentDialogueIds !== undefined) {
+        npc.memory.recentDialogueIds = patch.recentDialogueIds.map((r) => ({ ...r }));
+      }
+      if (patch.playerRelationship !== undefined) {
+        this.relationships.restorePlayerEdge(npc.id, patch.playerRelationship);
+      }
+      if (patch.ageYears !== undefined) {
+        npc.ageYears = patch.ageYears;
+      }
+      if (patch.lifeStage !== undefined) {
+        npc.lifeStage = patch.lifeStage;
+      }
+      if (patch.lastUtilityAction !== undefined) {
+        npc.currentUtilityAction = patch.lastUtilityAction;
+      }
+      if (patch.lastUpdatedDay !== undefined) {
+        npc.lastUpdatedDay = patch.lastUpdatedDay;
+      }
+      npc.memory.nextMemorySeq =
+        npc.memory.shortTerm.length + npc.memory.longTerm.length + 1;
+      npc.isDeltaDirty = true;
+      applied += 1;
+    }
+
+    return applied;
+  }
+
+  private refreshUtilityDecision(
+    npc: NpcRosterDescriptor,
+    minuteOfDay: number,
+    rng: SeededRNG
+  ): void {
+    const slot = evaluateScheduleSlot(npc, minuteOfDay);
+    const decision = evaluateUtilityDecision({
+      occupationId: npc.occupationId,
+      isChildOrInfant: isNpcChildOrInfant(npc),
+      needs: npc.needs,
+      personality: npc.personality,
+      emotions: npc.emotions,
+      goals: npc.goals,
+      scheduleSlot: slot,
+      minuteOfDay,
+      currentAction: npc.currentUtilityAction,
+      currentActionStartedMinute: npc.currentUtilityActionStartMinute,
+      rng,
+    });
+    if (decision.action !== npc.currentUtilityAction) {
+      npc.currentUtilityAction = decision.action;
+      npc.currentUtilityActionStartMinute = minuteOfDay;
+    }
+    npc.currentUtilityReason = decision.reason;
+    npc.currentUtilityScore = decision.score;
   }
 
   private materializeNpc(descriptor: NpcRosterDescriptor): ActiveNpcEntity {

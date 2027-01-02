@@ -6,6 +6,14 @@ import {
   ScheduleTargetZone,
   ShiftType,
 } from '@/data/definitions/occupations';
+import {
+  NpcEmotionState,
+  NpcPersonalGoal,
+  NpcPersonality,
+  NpcTastes,
+  UtilityActionId,
+} from '@/data/schemas/npcPhase3Schema';
+import { NpcMemoryBank } from '@/simulation/npc/MemorySystem';
 import { TileCoord } from '@/world/types';
 
 export type LodTier = 0 | 1 | 2 | 3;
@@ -63,8 +71,18 @@ export interface NpcRosterDescriptor {
   readonly equipment: readonly string[];
   readonly appearance: NpcAppearance;
   needs: NpcNeeds;
+  readonly personality: NpcPersonality;
+  readonly tastes: NpcTastes;
+  emotions: NpcEmotionState;
+  goals: NpcPersonalGoal[];
+  memory: NpcMemoryBank;
   currentActivity: NpcActivity;
   currentScheduleLabel: string;
+  currentUtilityAction: UtilityActionId;
+  currentUtilityActionStartMinute: number;
+  currentUtilityReason: string;
+  currentUtilityScore: number;
+  isDeltaDirty: boolean;
   lodTier: LodTier;
   travelRoute: NpcTravelRoute | null;
   lastSimulatedMinute: number;
@@ -128,6 +146,9 @@ export interface OvernightPopulationReport {
   readonly birthdaysCelebrated: number;
   readonly stageTransitions: number;
   readonly travelersAdvanced: number;
+  readonly memoriesPromoted: number;
+  readonly memoriesDecayed: number;
+  readonly dialoguesPruned: number;
   readonly dayNumber: number;
   readonly season: Season;
   readonly year: number;

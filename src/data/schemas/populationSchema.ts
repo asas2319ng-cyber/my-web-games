@@ -2,6 +2,13 @@ import { z } from 'zod';
 import { DAYS_PER_SEASON, SEASONS } from '@/core/clock/SimulationClock';
 import { LIFE_STAGES, RACE_IDS } from '@/data/definitions/races';
 import { OCCUPATION_IDS } from '@/data/definitions/occupations';
+import {
+  NpcEmotionStateSchema,
+  NpcPersonalGoalSchema,
+  NpcPersonalitySchema,
+  NpcTastesSchema,
+  UtilityActionIdSchema,
+} from '@/data/schemas/npcPhase3Schema';
 import { TileCoordSchema } from '@/data/schemas/worldSchema';
 
 export const RaceIdSchema = z.enum(RACE_IDS);
@@ -72,6 +79,11 @@ export const NpcRosterDescriptorSchema = z.object({
   equipment: z.array(z.string().min(1)),
   appearance: NpcAppearanceSchema,
   needs: NpcNeedsSchema,
+  personality: NpcPersonalitySchema.optional(),
+  tastes: NpcTastesSchema.optional(),
+  emotions: NpcEmotionStateSchema.optional(),
+  goals: z.array(NpcPersonalGoalSchema).optional(),
+  currentUtilityAction: UtilityActionIdSchema.optional(),
   currentActivity: z.enum([
     'sleeping',
     'waking',

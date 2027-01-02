@@ -540,7 +540,7 @@ export class WorldChunkRenderer {
     const boxW = gridCount * cell + pad * 2;
     const boxH = gridCount * cell + pad * 2 + 30;
     const x0 = canvasWidth - boxW - 14;
-    const y0 = canvasHeight - boxH - 14;
+    const y0 = Math.max(110, canvasHeight - boxH - 148);
 
     ctx.fillStyle = 'rgba(15, 13, 28, 0.88)';
     ctx.fillRect(x0, y0, boxW, boxH);

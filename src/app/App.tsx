@@ -1,261 +1,472 @@
-import { useState } from 'react';
+import { Suspense, lazy, useRef } from 'react';
 import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
   BedDouble,
+  Bug,
   Calendar,
   Clock,
   CloudSun,
   Compass,
+  Cpu,
+  Database,
   Map as MapIcon,
+  MessageSquare,
   Pause,
   Play,
   ScrollText,
-  Sparkles,
-  UserRound,
+  Shovel,
+  Tag,
+  Users,
+  X,
 } from 'lucide-react';
 import { Season } from '@/core';
-import { OCCUPATION_IDS } from '@/data/definitions/occupations';
-import { RACE_IDS } from '@/data/definitions/races';
 import { useSimulationStore } from '@/app/store/useSimulationStore';
 import { useWorldStore } from '@/app/store/useWorldStore';
-import { LocalExplorerCanvas } from '@/ui/LocalExplorerCanvas';
-import { NpcProfilePanel } from '@/ui/NpcProfilePanel';
-import { WorldMapOverview } from '@/ui/WorldMapOverview';
+import { FloatingModal } from '@/ui/FloatingModal';
+import { LocalExplorerCanvas, MovementVector } from '@/ui/LocalExplorerCanvas';
 
-const SEASON_BADGE_STYLE: Record<Season, string> = {
-  Spring: 'border-emerald-400/50 bg-emerald-950/70 text-emerald-200',
-  Summer: 'border-amber-400/50 bg-amber-950/70 text-amber-200',
-  Autumn: 'border-orange-400/50 bg-orange-950/70 text-orange-200',
-  Winter: 'border-sky-400/50 bg-sky-950/70 text-sky-200',
+const LazyWorldMapOverview = lazy(() => import('@/ui/WorldMapOverview'));
+const LazyChronicleFeedModal = lazy(() => import('@/ui/ChronicleFeedModal'));
+const LazyNpcProfilePanel = lazy(() => import('@/ui/NpcProfilePanel'));
+const LazyDialogueModal = lazy(() => import('@/ui/DialogueModal'));
+const LazySaveLoadModal = lazy(() => import('@/ui/SaveLoadModal'));
+
+const SEASON_STYLE: Record<Season, string> = {
+  Spring: 'text-emerald-200 border-emerald-400/45',
+  Summer: 'text-amber-200 border-amber-400/45',
+  Autumn: 'text-orange-200 border-orange-400/45',
+  Winter: 'text-sky-200 border-sky-400/45',
 };
 
-type SidebarPane = 'npc_profile' | 'chronicle';
+function ModalLoadingFallback() {
+  return (
+    <div className="flex min-h-40 items-center justify-center text-xs font-medium text-amber-200/75">
+      Loading parchment...
+    </div>
+  );
+}
 
 export function App() {
-  const [sidebarPane, setSidebarPane] = useState<SidebarPane>('npc_profile');
+  const touchMoveVectorRef = useRef<MovementVector>({ x: 0, y: 0 });
 
   const clock = useSimulationStore((s) => s.clock);
   const weather = useSimulationStore((s) => s.weather);
-  const overnightPassesRun = useSimulationStore((s) => s.overnightPassesRun);
-  const chronicle = useSimulationStore((s) => s.chronicle);
   const togglePause = useSimulationStore((s) => s.togglePause);
   const sleepToNextMorning = useSimulationStore((s) => s.sleepToNextMorning);
 
-  const activeView = useWorldStore((s) => s.activeView);
-  const setActiveView = useWorldStore((s) => s.setActiveView);
-  const settlementCount = useWorldStore((s) => s.world.settlements.length);
+  const activeModal = useWorldStore((s) => s.activeModal);
+  const openModal = useWorldStore((s) => s.openModal);
+  const closeModal = useWorldStore((s) => s.closeModal);
+  const showDebugOverlay = useWorldStore((s) => s.showDebugOverlay);
+  const showNpcLabels = useWorldStore((s) => s.showNpcLabels);
+  const toggleDebugOverlay = useWorldStore((s) => s.toggleDebugOverlay);
+  const toggleNpcLabels = useWorldStore((s) => s.toggleNpcLabels);
+  const streamingMetrics = useWorldStore((s) => s.streamingMetrics);
   const lodTelemetry = useWorldStore((s) => s.lodTelemetry);
+  const unlockedWaystoneIds = useWorldStore((s) => s.unlockedWaystoneIds);
+  const totalWaystones = useWorldStore((s) => s.world.waystones.length);
+  const settlementCount = useWorldStore((s) => s.world.settlements.length);
+  const deltaCount = useWorldStore((s) => s.deltaCount);
+  const npcDeltaCount = useWorldStore((s) => s.npcDeltaCount);
   const statusBanner = useWorldStore((s) => s.statusBanner);
+  const dismissStatusBanner = useWorldStore((s) => s.dismissStatusBanner);
+  const movePlayer = useWorldStore((s) => s.movePlayer);
+  const interactNearest = useWorldStore((s) => s.interactNearest);
+  const tillCurrentTile = useWorldStore((s) => s.tillCurrentTile);
+  const getNearestSettlement = useWorldStore((s) => s.getNearestSettlement);
+  const getCurrentRegionName = useWorldStore((s) => s.getCurrentRegionName);
+  const getInteractTargetLabel = useWorldStore((s) => s.getInteractTargetLabel);
+  const dialogueSession = useWorldStore((s) => s.dialogueSession);
 
   const isRunning = clock.status === 'RUNNING';
+  const regionName = getCurrentRegionName();
+  const nearestPlace = getNearestSettlement();
+  const interactLabel = getInteractTargetLabel();
+
+  const startHoldWalk = (dx: number, dy: number) => {
+    touchMoveVectorRef.current = { x: dx, y: dy };
+    movePlayer(dx * 0.8, dy * 0.8);
+  };
+
+  const stopHoldWalk = () => {
+    touchMoveVectorRef.current = { x: 0, y: 0 };
+  };
 
   return (
-    <div className="min-h-dvh bg-[radial-gradient(circle_at_top,#2a213d_0%,#14111d_65%)] px-4 py-5 text-[#f5ecd7] sm:px-6 lg:px-8">
-      <div className="mx-auto flex w-full max-w-7xl flex-col gap-5">
-        <header className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-700/40 bg-[#1e182b]/90 px-5 py-4 shadow-xl backdrop-blur-sm">
-          <div className="flex items-center gap-3">
-            <div
-              aria-hidden="true"
-              className="flex h-11 w-11 items-center justify-center rounded-xl border border-amber-400/40 bg-amber-500/15 text-amber-300"
-            >
-              <Sparkles className="h-5 w-5" />
+    <main className="relative h-dvh w-screen overflow-hidden bg-[#0e1626] text-[#f5ecd7] select-none">
+      {/* 100% Full-Screen Game Canvas */}
+      <LocalExplorerCanvas touchMoveVectorRef={touchMoveVectorRef} />
+
+      {/* TOP-LEFT FLOATING HUD: Location + World Map + Chronicle/Feed + NPCs */}
+      <section
+        aria-label="Location and navigation controls"
+        className="hud-top-left pointer-events-none fixed z-20 flex max-w-[calc(100vw-1.5rem)] flex-col items-start gap-2"
+      >
+        <div className="pointer-events-auto inline-flex max-w-[85vw] items-center gap-2 rounded-2xl border border-amber-500/40 bg-[#141020]/82 px-3 py-2 text-xs shadow-lg backdrop-blur-md">
+          <Compass className="h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+          <div className="min-w-0 leading-tight">
+            <div className="truncate font-bold text-amber-100" data-testid="hud-location">
+              {nearestPlace}
             </div>
-            <div>
-              <h1 className="text-lg font-bold tracking-wide text-amber-100 sm:text-xl">
-                LIVING WORLD
-              </h1>
-              <p className="text-xs text-amber-200/75">
-                A World That Lives Beyond You · Phase 2 ({lodTelemetry.totalPopulation.toLocaleString()}{' '}
-                NPCs · {RACE_IDS.length} Races · {OCCUPATION_IDS.length} Jobs · {settlementCount}{' '}
-                Towns)
-              </p>
-            </div>
-          </div>
-
-          <section
-            aria-label="World calendar and clock"
-            className="flex flex-wrap items-center gap-2.5"
-          >
-            <div
-              className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-sm font-semibold ${SEASON_BADGE_STYLE[clock.season]}`}
-            >
-              <Calendar className="h-4 w-4" aria-hidden="true" />
-              <span>
-                Day {clock.day}/{clock.daysPerSeason}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>{clock.season}</span>
-              <span aria-hidden="true">·</span>
-              <span>Year {clock.year}</span>
-            </div>
-
-            <div className="inline-flex items-center gap-2 rounded-xl border border-amber-500/40 bg-[#141020] px-3.5 py-2 font-mono text-base font-bold text-amber-200">
-              <Clock className="h-4 w-4 text-amber-400" aria-hidden="true" />
-              <span data-testid="clock-time">{clock.formattedTime}</span>
-              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-sans text-[11px] font-medium text-amber-300">
-                1x Pace
-              </span>
-            </div>
-          </section>
-        </header>
-
-        {/* View Mode Switcher + Time/Sleep Controls (Strictly ZERO speed-up controls) */}
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-800/40 bg-[#1e182b]/90 px-4 py-3 shadow-lg">
-          <nav aria-label="Explorer views" className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setActiveView('local')}
-              aria-pressed={activeView === 'local'}
-              className={`inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-xl border px-4 py-2 text-sm font-semibold transition ${
-                activeView === 'local'
-                  ? 'border-amber-400/70 bg-amber-500/25 text-amber-100'
-                  : 'border-amber-900/50 bg-[#141020] text-amber-200/75 hover:bg-amber-500/10'
-              }`}
-            >
-              <Compass className="h-4 w-4" aria-hidden="true" />
-              <span>Local Explorer</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveView('world_map')}
-              aria-pressed={activeView === 'world_map'}
-              className={`inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-xl border px-4 py-2 text-sm font-semibold transition ${
-                activeView === 'world_map'
-                  ? 'border-cyan-400/70 bg-cyan-500/25 text-cyan-100'
-                  : 'border-amber-900/50 bg-[#141020] text-amber-200/75 hover:bg-cyan-500/10'
-              }`}
-            >
-              <MapIcon className="h-4 w-4" aria-hidden="true" />
-              <span>World Map ({settlementCount})</span>
-            </button>
-          </nav>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="hidden items-center gap-2 text-xs text-amber-100/85 md:flex">
-              <CloudSun className="h-4 w-4 text-amber-300" aria-hidden="true" />
-              <span>{weather}</span>
-              <span className="text-amber-200/40">|</span>
-              <span>Overnight Passes: {overnightPassesRun}</span>
-            </div>
-
-            <button
-              type="button"
-              onClick={togglePause}
-              aria-pressed={!isRunning}
-              className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl border border-amber-400/50 bg-amber-500/20 px-4 py-2 text-sm font-semibold text-amber-100 transition hover:bg-amber-500/30 active:scale-[0.98]"
-            >
-              {isRunning ? (
-                <>
-                  <Pause className="h-4 w-4" aria-hidden="true" />
-                  <span>Pause</span>
-                </>
-              ) : (
-                <>
-                  <Play className="h-4 w-4" aria-hidden="true" />
-                  <span>Resume</span>
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={sleepToNextMorning}
-              className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl border border-indigo-400/50 bg-indigo-600/35 px-4 py-2 text-sm font-semibold text-indigo-100 transition hover:bg-indigo-600/50 active:scale-[0.98]"
-            >
-              <BedDouble className="h-4 w-4" aria-hidden="true" />
-              <span>Sleep to Next Morning</span>
-            </button>
+            <div className="truncate text-[11px] text-amber-200/75">{regionName}</div>
           </div>
         </div>
 
-        {statusBanner !== null && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="rounded-xl border border-cyan-500/40 bg-cyan-950/50 px-4 py-2.5 text-xs font-medium text-cyan-100"
+        <nav
+          aria-label="World menus"
+          className="pointer-events-auto flex flex-wrap items-center gap-1.5"
+        >
+          <button
+            type="button"
+            onClick={() => openModal('world_map')}
+            data-testid="hud-world-map-btn"
+            className="inline-flex min-h-11 min-w-11 cursor-pointer items-center gap-1.5 rounded-xl border border-cyan-400/45 bg-[#141020]/82 px-3 py-2 text-xs font-bold text-cyan-100 shadow-md backdrop-blur-md transition hover:bg-cyan-900/65 active:scale-95"
           >
-            {statusBanner}
-          </div>
-        )}
+            <MapIcon className="h-4 w-4 shrink-0 text-cyan-300" aria-hidden="true" />
+            <span>World Map</span>
+          </button>
 
-        <main className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-          <div className="lg:col-span-8 xl:col-span-9">
-            {activeView === 'local' ? <LocalExplorerCanvas /> : <WorldMapOverview />}
-          </div>
-
-          <aside
-            aria-label="NPC Inspector and Hearth Chronicle"
-            className="flex flex-col gap-3 rounded-2xl border border-amber-800/40 bg-[#1e182b]/90 p-4 shadow-lg lg:col-span-4 xl:col-span-3"
+          <button
+            type="button"
+            onClick={() => openModal('chronicle')}
+            data-testid="hud-chronicle-btn"
+            className="inline-flex min-h-11 min-w-11 cursor-pointer items-center gap-1.5 rounded-xl border border-amber-400/45 bg-[#141020]/82 px-3 py-2 text-xs font-bold text-amber-100 shadow-md backdrop-blur-md transition hover:bg-amber-900/55 active:scale-95"
           >
-            <div
-              role="group"
-              aria-label="Inspector panels"
-              className="grid grid-cols-2 gap-1.5 border-b border-amber-800/40 pb-3"
-            >
-              <button
-                type="button"
-                onClick={() => setSidebarPane('npc_profile')}
-                aria-pressed={sidebarPane === 'npc_profile'}
-                className={`inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-bold transition ${
-                  sidebarPane === 'npc_profile'
-                    ? 'border-amber-400/70 bg-amber-500/20 text-amber-100'
-                    : 'border-amber-900/40 bg-[#141020] text-amber-200/70 hover:bg-amber-500/10'
-                }`}
-              >
-                <UserRound className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>NPC Profile</span>
-              </button>
+            <ScrollText className="h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+            <span>Chronicle</span>
+          </button>
 
-              <button
-                type="button"
-                onClick={() => setSidebarPane('chronicle')}
-                aria-pressed={sidebarPane === 'chronicle'}
-                className={`inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-bold transition ${
-                  sidebarPane === 'chronicle'
-                    ? 'border-amber-400/70 bg-amber-500/20 text-amber-100'
-                    : 'border-amber-900/40 bg-[#141020] text-amber-200/70 hover:bg-amber-500/10'
-                }`}
-              >
-                <ScrollText className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Chronicle ({clock.totalDaysElapsed}d)</span>
-              </button>
-            </div>
+          <button
+            type="button"
+            onClick={() => openModal('npc_profile')}
+            data-testid="hud-npcs-btn"
+            className="inline-flex min-h-11 min-w-11 cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-400/45 bg-[#141020]/82 px-3 py-2 text-xs font-bold text-emerald-100 shadow-md backdrop-blur-md transition hover:bg-emerald-900/55 active:scale-95"
+          >
+            <Users className="h-4 w-4 shrink-0 text-emerald-300" aria-hidden="true" />
+            <span>NPCs</span>
+          </button>
+        </nav>
+      </section>
 
-            {sidebarPane === 'npc_profile' ? (
-              <NpcProfilePanel />
+      {/* TOP-RIGHT FLOATING HUD: Stardew Clock Box + Pause/Resume + Save/Load + Sleep + Debug (ZERO speed-up!) */}
+      <section
+        aria-label="Calendar clock and world controls"
+        className="hud-top-right pointer-events-none fixed z-20 flex flex-col items-end gap-2"
+      >
+        {/* Stardew-Style Compact Clock Box */}
+        <div
+          className={`pointer-events-auto flex flex-col items-end rounded-2xl border bg-[#141020]/85 px-3.5 py-2 shadow-lg backdrop-blur-md ${SEASON_STYLE[clock.season]}`}
+        >
+          <div className="flex items-center gap-1.5 text-xs font-bold">
+            <Calendar className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span data-testid="clock-date">
+              Y{clock.year} · {clock.season} · Day {clock.day}/{clock.daysPerSeason}
+            </span>
+          </div>
+          <div className="mt-0.5 flex items-center gap-2">
+            <span className="hidden items-center gap-1 text-[11px] text-amber-100/80 sm:inline-flex">
+              <CloudSun className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+              {weather}
+            </span>
+            <span className="inline-flex items-center gap-1 font-mono text-sm font-bold text-amber-100">
+              <Clock className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+              <span data-testid="clock-time">{clock.formattedTime}</span>
+            </span>
+            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
+              1x
+            </span>
+          </div>
+        </div>
+
+        {/* Action Pill Row (NO 2x/4x speed-up controls!) */}
+        <div className="pointer-events-auto flex flex-wrap justify-end gap-1.5">
+          <button
+            type="button"
+            onClick={togglePause}
+            aria-pressed={!isRunning}
+            aria-label={isRunning ? 'Pause world' : 'Resume world'}
+            data-testid="hud-pause-btn"
+            className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-amber-400/50 bg-[#141020]/82 px-3 py-2 text-xs font-bold text-amber-100 shadow-md backdrop-blur-md transition hover:bg-amber-900/60 active:scale-95"
+          >
+            {isRunning ? (
+              <>
+                <Pause className="h-4 w-4" aria-hidden="true" />
+                <span className="hidden sm:inline">Pause</span>
+              </>
             ) : (
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-xs font-bold tracking-wider text-amber-200 uppercase">
-                    Hearth Chronicle
-                  </h2>
-                  <span className="text-xs text-amber-200/65">
-                    Days: {clock.totalDaysElapsed}
-                  </span>
-                </div>
-                <ul
-                  role="list"
-                  aria-live="polite"
-                  className="flex max-h-96 flex-col gap-2.5 overflow-y-auto pr-1 text-xs leading-relaxed lg:max-h-[540px]"
-                >
-                  {chronicle.map((entry) => (
-                    <li
-                      key={entry.id}
-                      className="rounded-xl border border-amber-900/40 bg-[#151120]/85 px-3.5 py-2.5"
-                    >
-                      <div className="mb-0.5 font-mono text-[11px] text-amber-300/80">
-                        {entry.timestamp}
-                      </div>
-                      <p className="text-amber-100/90">{entry.message}</p>
-                    </li>
-                  ))}
-                </ul>
-              </div>
+              <>
+                <Play className="h-4 w-4 text-emerald-300" aria-hidden="true" />
+                <span className="hidden sm:inline">Resume</span>
+              </>
             )}
-          </aside>
-        </main>
-      </div>
-    </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openModal('save_load')}
+            aria-label="Save or Load world"
+            data-testid="hud-save-load-btn"
+            className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-violet-400/50 bg-[#141020]/82 px-3 py-2 text-xs font-bold text-violet-100 shadow-md backdrop-blur-md transition hover:bg-violet-900/60 active:scale-95"
+          >
+            <Database className="h-4 w-4 text-violet-300" aria-hidden="true" />
+            <span className="hidden sm:inline">Save / Load</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={sleepToNextMorning}
+            aria-label="Sleep to Next Morning"
+            data-testid="hud-sleep-btn"
+            className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-indigo-400/55 bg-indigo-950/85 px-3 py-2 text-xs font-bold text-indigo-100 shadow-md backdrop-blur-md transition hover:bg-indigo-800/75 active:scale-95"
+          >
+            <BedDouble className="h-4 w-4 text-indigo-300" aria-hidden="true" />
+            <span className="hidden sm:inline">Sleep</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleDebugOverlay}
+            aria-pressed={showDebugOverlay}
+            aria-label="Toggle Debug overlay"
+            data-testid="hud-debug-btn"
+            className={`inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1 rounded-xl border px-2.5 py-2 text-xs font-bold shadow-md backdrop-blur-md transition active:scale-95 ${
+              showDebugOverlay
+                ? 'border-emerald-400/75 bg-emerald-950/85 text-emerald-100'
+                : 'border-slate-500/45 bg-[#141020]/75 text-slate-300 hover:bg-slate-800/70'
+            }`}
+          >
+            <Bug className="h-4 w-4" aria-hidden="true" />
+            <span className="hidden md:inline">Debug</span>
+          </button>
+        </div>
+      </section>
+
+      {/* HIDDEN-BY-DEFAULT DEBUG TELEMETRY PANEL (only visible when Debug button toggled ON) */}
+      {showDebugOverlay && (
+        <aside
+          aria-label="Debug telemetry overlay"
+          data-testid="debug-telemetry-panel"
+          className="pointer-events-auto fixed top-32 left-1/2 z-20 flex max-w-[94vw] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-2xl border border-emerald-500/45 bg-[#100d1c]/88 px-3 py-2 font-mono text-[11px] shadow-xl backdrop-blur-md"
+        >
+          <span className="text-emerald-300" data-testid="loaded-chunks">
+            Chunks: {streamingMetrics.loadedChunkCount}/{streamingMetrics.totalWorldChunks}
+          </span>
+          <span className="text-amber-200" data-testid="sight-coverage">
+            R1: {streamingMetrics.sightCoveragePercent}% ({streamingMetrics.sightRingCount}ch)
+          </span>
+          <span className="text-sky-300" data-testid="active-memory">
+            Mem: {streamingMetrics.estimatedMemoryKB} KB · Evict {streamingMetrics.evictedTotal}
+          </span>
+          <span className="text-cyan-300" data-testid="waystone-count">
+            WS: {unlockedWaystoneIds.length}/{totalWaystones}
+          </span>
+          <span className="text-amber-100" data-testid="lod-tier-counts">
+            T0:{lodTelemetry.tier0Count} T1:{lodTelemetry.tier1Count} T2:{lodTelemetry.tier2Count}{' '}
+            T3:{lodTelemetry.tier3Count}
+          </span>
+          <span className="inline-flex items-center gap-1 text-violet-300" data-testid="lod-tick-ms">
+            <Cpu className="h-3 w-3" aria-hidden="true" />
+            {lodTelemetry.avgTickMs.toFixed(2)}ms ({lodTelemetry.totalPopulation.toLocaleString()})
+          </span>
+          <span className="text-rose-200">
+            Deltas: C{deltaCount}/N{npcDeltaCount}
+          </span>
+          <button
+            type="button"
+            onClick={toggleNpcLabels}
+            aria-pressed={showNpcLabels}
+            className="inline-flex min-h-11 min-w-11 cursor-pointer items-center gap-1 rounded-lg border border-amber-400/50 bg-amber-950/60 px-2.5 py-1 font-sans text-[11px] font-semibold text-amber-100"
+          >
+            <Tag className="h-3.5 w-3.5" aria-hidden="true" />
+            Labels: {showNpcLabels ? 'ON' : 'OFF'}
+          </button>
+        </aside>
+      )}
+
+      {/* TOP-CENTER TRANSLUCENT TOAST BANNER */}
+      {statusBanner !== null && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-20 left-1/2 z-20 flex max-w-[90vw] -translate-x-1/2 items-center gap-2 rounded-xl border border-cyan-400/50 bg-[#101828]/88 py-1.5 pr-1.5 pl-3.5 text-xs font-medium text-cyan-100 shadow-lg backdrop-blur-md"
+        >
+          <span>{statusBanner}</span>
+          <button
+            type="button"
+            onClick={dismissStatusBanner}
+            aria-label="Dismiss notification"
+            className="inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-cyan-200 hover:bg-cyan-500/20"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      {/* CENTER PAUSED INDICATOR (only when paused outside Dialogue modal) */}
+      {!isRunning && activeModal === 'none' && (
+        <div
+          aria-live="polite"
+          className="pointer-events-none fixed inset-0 z-10 flex items-center justify-center"
+        >
+          <span className="rounded-full border border-amber-300/60 bg-[#1a1426]/88 px-5 py-2 text-sm font-bold tracking-widest text-amber-200 uppercase shadow-lg backdrop-blur-xs">
+            World Paused
+          </span>
+        </div>
+      )}
+
+      {/* BOTTOM-LEFT iPAD TOUCH D-PAD (min 44x44px, supports hold-to-walk & tap) */}
+      <section
+        aria-label="Touch movement D-pad"
+        className="hud-bottom-left fixed z-20 grid grid-cols-3 grid-rows-3 gap-1 rounded-2xl border border-amber-500/30 bg-[#141020]/65 p-2 shadow-xl backdrop-blur-md touch-none"
+      >
+        <div aria-hidden="true" />
+        <button
+          type="button"
+          aria-label="Walk North"
+          onPointerDown={() => startHoldWalk(0, -1)}
+          onPointerUp={stopHoldWalk}
+          onPointerCancel={stopHoldWalk}
+          onPointerLeave={stopHoldWalk}
+          className="inline-flex h-12 w-12 min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-xl border border-amber-400/45 bg-[#1b152b]/90 text-amber-100 transition active:scale-95 active:bg-amber-500/35"
+        >
+          <ArrowUp className="h-5 w-5" aria-hidden="true" />
+        </button>
+        <div aria-hidden="true" />
+
+        <button
+          type="button"
+          aria-label="Walk West"
+          onPointerDown={() => startHoldWalk(-1, 0)}
+          onPointerUp={stopHoldWalk}
+          onPointerCancel={stopHoldWalk}
+          onPointerLeave={stopHoldWalk}
+          className="inline-flex h-12 w-12 min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-xl border border-amber-400/45 bg-[#1b152b]/90 text-amber-100 transition active:scale-95 active:bg-amber-500/35"
+        >
+          <ArrowLeft className="h-5 w-5" aria-hidden="true" />
+        </button>
+        <div
+          aria-hidden="true"
+          className="flex items-center justify-center rounded-xl bg-amber-500/10 text-[10px] font-bold text-amber-200/60"
+        >
+          MOVE
+        </div>
+        <button
+          type="button"
+          aria-label="Walk East"
+          onPointerDown={() => startHoldWalk(1, 0)}
+          onPointerUp={stopHoldWalk}
+          onPointerCancel={stopHoldWalk}
+          onPointerLeave={stopHoldWalk}
+          className="inline-flex h-12 w-12 min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-xl border border-amber-400/45 bg-[#1b152b]/90 text-amber-100 transition active:scale-95 active:bg-amber-500/35"
+        >
+          <ArrowRight className="h-5 w-5" aria-hidden="true" />
+        </button>
+
+        <div aria-hidden="true" />
+        <button
+          type="button"
+          aria-label="Walk South"
+          onPointerDown={() => startHoldWalk(0, 1)}
+          onPointerUp={stopHoldWalk}
+          onPointerCancel={stopHoldWalk}
+          onPointerLeave={stopHoldWalk}
+          className="inline-flex h-12 w-12 min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-xl border border-amber-400/45 bg-[#1b152b]/90 text-amber-100 transition active:scale-95 active:bg-amber-500/35"
+        >
+          <ArrowDown className="h-5 w-5" aria-hidden="true" />
+        </button>
+        <div aria-hidden="true" />
+      </section>
+
+      {/* BOTTOM-RIGHT iPAD ACTION CONTROLS: Talk / Interact + Till / Action */}
+      <section
+        aria-label="Touch interaction controls"
+        className="hud-bottom-right fixed z-20 flex flex-col items-end gap-2 touch-none"
+      >
+        <button
+          type="button"
+          onClick={interactNearest}
+          data-testid="hud-talk-btn"
+          className="inline-flex min-h-12 min-w-36 cursor-pointer items-center justify-center gap-2 rounded-2xl border border-emerald-400/65 bg-emerald-950/85 px-4 py-3 text-xs font-bold text-emerald-100 shadow-xl backdrop-blur-md transition hover:bg-emerald-800/80 active:scale-95"
+        >
+          <MessageSquare className="h-5 w-5 shrink-0 text-emerald-300" aria-hidden="true" />
+          <span className="truncate">{interactLabel}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={tillCurrentTile}
+          data-testid="hud-till-btn"
+          className="inline-flex min-h-12 min-w-36 cursor-pointer items-center justify-center gap-2 rounded-2xl border border-amber-400/55 bg-[#1a1428]/85 px-4 py-3 text-xs font-bold text-amber-100 shadow-xl backdrop-blur-md transition hover:bg-amber-900/65 active:scale-95"
+        >
+          <Shovel className="h-5 w-5 shrink-0 text-amber-300" aria-hidden="true" />
+          <span>Till / Action ({deltaCount})</span>
+        </button>
+      </section>
+
+      {/* FLOATING LAZY-LOADED MODALS */}
+      <FloatingModal
+        open={activeModal === 'world_map'}
+        title={`World Map (${settlementCount} Settlements)`}
+        subtitle="Inspect towns, live road caravans, and warp via unlocked Arcane Waystones"
+        maxWidthClass="max-w-5xl"
+        onClose={closeModal}
+      >
+        <Suspense fallback={<ModalLoadingFallback />}>
+          <LazyWorldMapOverview />
+        </Suspense>
+      </FloatingModal>
+
+      <FloatingModal
+        open={activeModal === 'chronicle'}
+        title="Hearth Chronicle & Social Feed"
+        subtitle={`Day ${clock.day}/${clock.daysPerSeason} · ${clock.season} Year ${clock.year} · ${weather}`}
+        maxWidthClass="max-w-3xl"
+        onClose={closeModal}
+      >
+        <Suspense fallback={<ModalLoadingFallback />}>
+          <LazyChronicleFeedModal />
+        </Suspense>
+      </FloatingModal>
+
+      <FloatingModal
+        open={activeModal === 'npc_profile'}
+        title="Residents & NPC Profile"
+        subtitle="Inspect Utility AI, 7D Personality, Tastes, Two-Tier Memories & Relationships — or start a Multi-Turn conversation"
+        maxWidthClass="max-w-5xl"
+        onClose={closeModal}
+      >
+        <Suspense fallback={<ModalLoadingFallback />}>
+          <LazyNpcProfilePanel />
+        </Suspense>
+      </FloatingModal>
+
+      <FloatingModal
+        open={activeModal === 'dialogue'}
+        title={dialogueSession !== null ? `Conversation · ${dialogueSession.latestTurn.speakerName}` : 'Conversation'}
+        subtitle="Multi-Turn Offline Dialogue Engine · Simulation auto-paused while talking"
+        maxWidthClass="max-w-3xl"
+        onClose={closeModal}
+      >
+        <Suspense fallback={<ModalLoadingFallback />}>
+          <LazyDialogueModal />
+        </Suspense>
+      </FloatingModal>
+
+      <FloatingModal
+        open={activeModal === 'save_load'}
+        title="Save & Load World (Schema v2)"
+        subtitle="IndexedDB delta-only storage with v1 migration and compact NPC deltas"
+        maxWidthClass="max-w-2xl"
+        onClose={closeModal}
+      >
+        <Suspense fallback={<ModalLoadingFallback />}>
+          <LazySaveLoadModal />
+        </Suspense>
+      </FloatingModal>
+    </main>
   );
 }
 

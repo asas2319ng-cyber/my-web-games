@@ -242,31 +242,47 @@ export class ChunkGenerator {
 
         // 3. Settlements & walkable building layouts
         let insideSettlement = false;
+        const isNaturalWater = isRiverTile || sample.isWater;
         for (const s of localSettlements) {
           const dist = Math.hypot(wx - s.center.x, wy - s.center.y);
-          if (dist <= s.radius) {
-            insideSettlement = true;
-            settlementId = s.id;
+          if (dist <= s.radius + 6) {
+            if (dist <= s.radius) {
+              insideSettlement = true;
+              settlementId = s.id;
 
-            // Level terrain gently inside settlement radius (preserve bridges/roads/water edges)
-            if (terrain === 'mountain_peak') {
-              terrain = 'grass';
-              walkable = true;
-            }
+              // Level terrain gently inside settlement radius (preserve bridges/roads/water edges)
+              if (terrain === 'mountain_peak') {
+                terrain = 'grass';
+                walkable = true;
+              }
 
-            // Cross-streets inside town
-            if (
-              Math.abs(wx - s.center.x) <= 1 ||
-              Math.abs(wy - s.center.y) <= 1
-            ) {
-              terrain = 'road';
-              walkable = true;
-              farmable = false;
-              feature = 'none';
+              // Cross-streets inside town (automatically bridge over rivers/water instead of erasing water)
+              if (
+                Math.abs(wx - s.center.x) <= 1 ||
+                Math.abs(wy - s.center.y) <= 1
+              ) {
+                if (isNaturalWater) {
+                  terrain = 'wooden_dock';
+                  walkable = true;
+                  farmable = false;
+                  feature = 'bridge';
+                } else {
+                  terrain = 'road';
+                  walkable = true;
+                  farmable = false;
+                  feature = 'none';
+                }
+              }
             }
 
             for (const loc of s.locations) {
               if (isPointInsideRect(wx, wy, loc.bounds)) {
+                // Defense-in-depth: never paint non-dock buildings/plots on top of water or rivers
+                if (loc.kind !== 'HarborDock' && isNaturalWater) {
+                  break;
+                }
+                insideSettlement = true;
+                settlementId = s.id;
                 const applied = applyLocationTile(wx, wy, loc);
                 terrain = applied.terrain;
                 walkable = applied.walkable;
@@ -276,7 +292,9 @@ export class ChunkGenerator {
                 break;
               }
             }
-            break;
+            if (insideSettlement) {
+              break;
+            }
           }
         }
 

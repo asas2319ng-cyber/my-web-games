@@ -41,6 +41,7 @@ import {
   GeographyContext,
   SEA_LEVEL,
   createGeographyNoise,
+  pointToSegmentDistanceSq,
   sampleGeography,
 } from '@/world/generation/WorldNoise';
 
@@ -369,25 +370,71 @@ function buildRivers(
   return rivers;
 }
 
+function isTileInRiver(
+  wx: number,
+  wy: number,
+  rivers: readonly RiverPath[],
+  extraMargin = 0
+): boolean {
+  for (const river of rivers) {
+    const halfWidthSq = (river.widthTiles * 0.5 + extraMargin) ** 2;
+    for (let i = 0; i < river.points.length - 1; i += 1) {
+      const a = river.points[i];
+      const b = river.points[i + 1];
+      if (a === undefined || b === undefined) continue;
+      if (pointToSegmentDistanceSq(wx, wy, a.x, a.y, b.x, b.y) <= halfWidthSq) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isTileDryNonRiver(
+  wx: number,
+  wy: number,
+  geo: GeographyContext,
+  rivers: readonly RiverPath[],
+  riverMargin = 0.75
+): boolean {
+  if (wx < 4 || wy < 4 || wx >= geo.widthTiles - 4 || wy >= geo.heightTiles - 4) {
+    return false;
+  }
+  const sample = sampleGeography(wx, wy, geo);
+  if (sample.isWater) {
+    return false;
+  }
+  return !isTileInRiver(wx, wy, rivers, riverMargin);
+}
+
 function isAreaValidLand(
   cx: number,
   cy: number,
   radius: number,
-  geo: GeographyContext
+  geo: GeographyContext,
+  rivers: readonly RiverPath[] = []
 ): boolean {
   const centerSample = sampleGeography(cx, cy, geo);
-  if (centerSample.isWater || centerSample.isMountainPeak || centerSample.elevation < SEA_LEVEL + 0.04) {
+  if (
+    centerSample.isWater ||
+    centerSample.isMountainPeak ||
+    centerSample.elevation < SEA_LEVEL + 0.04 ||
+    isTileInRiver(cx, cy, rivers, 4)
+  ) {
     return false;
   }
 
-  const checkRadius = Math.max(6, Math.round(radius * 0.7));
-  for (let i = 0; i < 8; i += 1) {
-    const angle = (i / 8) * Math.PI * 2;
-    const sx = cx + Math.cos(angle) * checkRadius;
-    const sy = cy + Math.sin(angle) * checkRadius;
-    const s = sampleGeography(sx, sy, geo);
-    if (s.isWater || s.isMountainPeak) {
-      return false;
+  const innerRadius = Math.max(4, Math.round(radius * 0.42));
+  const outerRadius = Math.max(7, Math.round(radius * 0.8));
+  for (const checkRadius of [innerRadius, outerRadius]) {
+    for (let i = 0; i < 8; i += 1) {
+      const angle = (i / 8) * Math.PI * 2;
+      const sx = cx + Math.cos(angle) * checkRadius;
+      const sy = cy + Math.sin(angle) * checkRadius;
+      const s = sampleGeography(sx, sy, geo);
+      if (s.isWater || s.isMountainPeak || isTileInRiver(sx, sy, rivers, 1.5)) {
+        return false;
+      }
     }
   }
   return true;
@@ -412,16 +459,149 @@ function hasNearbyCoast(cx: number, cy: number, radius: number, geo: GeographyCo
   return false;
 }
 
+interface PlacedRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly kind: SettlementLocation['kind'];
+}
+
+function rectsOverlapWithPadding(
+  ax: number,
+  ay: number,
+  aw: number,
+  ah: number,
+  b: PlacedRect,
+  pad: number
+): boolean {
+  return !(
+    ax + aw + pad <= b.x ||
+    b.x + b.width + pad <= ax ||
+    ay + ah + pad <= b.y ||
+    b.y + b.height + pad <= ay
+  );
+}
+
+function isFootprintValidForLocation(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  kind: SettlementLocation['kind'],
+  placed: readonly PlacedRect[],
+  geo: GeographyContext,
+  rivers: readonly RiverPath[]
+): boolean {
+  // Prevent overlapping other buildings/locations (WaystoneShrine may sit flush with Plaza)
+  for (const existing of placed) {
+    const pad =
+      kind === 'WaystoneShrine' && existing.kind === 'Plaza'
+        ? 0
+        : kind === 'Plaza' || existing.kind === 'Plaza'
+          ? 0
+          : 1;
+    if (
+      !(kind === 'WaystoneShrine' && existing.kind === 'Plaza') &&
+      rectsOverlapWithPadding(x, y, width, height, existing, pad)
+    ) {
+      return false;
+    }
+  }
+
+  if (kind === 'HarborDock') {
+    for (let ty = y; ty < y + height; ty += 1) {
+      for (let tx = x; tx < x + width; tx += 1) {
+        if (sampleGeography(tx, ty, geo).isDeepWater) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  // Every tile of the building/plot + door landing tile must sit on dry non-river land
+  for (let ty = y; ty < y + height; ty += 1) {
+    for (let tx = x; tx < x + width; tx += 1) {
+      if (!isTileDryNonRiver(tx, ty, geo, rivers, 0.75)) {
+        return false;
+      }
+    }
+  }
+
+  const doorX = x + Math.floor(width / 2);
+  const doorY = y + height;
+  if (!isTileDryNonRiver(doorX, doorY, geo, rivers, 0.5)) {
+    return false;
+  }
+
+  return true;
+}
+
+function findDryPlacementForLocation(
+  desiredX: number,
+  desiredY: number,
+  width: number,
+  height: number,
+  kind: SettlementLocation['kind'],
+  center: TileCoord,
+  settlementRadius: number,
+  placed: readonly PlacedRect[],
+  geo: GeographyContext,
+  rivers: readonly RiverPath[]
+): { readonly x: number; readonly y: number } {
+  if (isFootprintValidForLocation(desiredX, desiredY, width, height, kind, placed, geo, rivers)) {
+    return { x: desiredX, y: desiredY };
+  }
+
+  // Deterministic expanding ring search around the desired spot, keeping within settlement footprint
+  const maxOffset = Math.max(10, settlementRadius + 2);
+  for (let r = 1; r <= maxOffset; r += 1) {
+    for (let dy = -r; dy <= r; dy += 1) {
+      for (let dx = -r; dx <= r; dx += 1) {
+        if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+        const cx = desiredX + dx;
+        const cy = desiredY + dy;
+        const distFromTown = Math.hypot(cx + width * 0.5 - center.x, cy + height * 0.5 - center.y);
+        if (distFromTown > settlementRadius + 3) continue;
+        if (isFootprintValidForLocation(cx, cy, width, height, kind, placed, geo, rivers)) {
+          return { x: cx, y: cy };
+        }
+      }
+    }
+  }
+
+  // Secondary search around town center if desired offset was deep in water
+  for (let r = 1; r <= settlementRadius + 4; r += 1) {
+    for (let dy = -r; dy <= r; dy += 2) {
+      for (let dx = -r; dx <= r; dx += 2) {
+        const cx = center.x + dx;
+        const cy = center.y + dy;
+        if (isFootprintValidForLocation(cx, cy, width, height, kind, placed, geo, rivers)) {
+          return { x: cx, y: cy };
+        }
+      }
+    }
+  }
+
+  return { x: desiredX, y: desiredY };
+}
+
 function buildSettlementLocations(
   settlementId: SettlementId,
   settlementName: string,
   type: SettlementType,
   center: TileCoord,
+  radius: number,
   hasGuildHall: boolean,
-  hasWaystone: boolean
+  hasWaystone: boolean,
+  geo: GeographyContext,
+  rivers: readonly RiverPath[]
 ): readonly SettlementLocation[] {
   const locations: SettlementLocation[] = [];
+  const placedRects: PlacedRect[] = [];
   let locIdx = 0;
+
   const addLoc = (
     kind: SettlementLocation['kind'],
     label: string,
@@ -431,15 +611,26 @@ function buildSettlementLocations(
     height: number
   ): void => {
     locIdx += 1;
-    const x = center.x + dx;
-    const y = center.y + dy;
+    const pos = findDryPlacementForLocation(
+      center.x + dx,
+      center.y + dy,
+      width,
+      height,
+      kind,
+      center,
+      radius,
+      placedRects,
+      geo,
+      rivers
+    );
+    placedRects.push({ x: pos.x, y: pos.y, width, height, kind });
     locations.push({
       id: createLocationId(`${settlementId}:loc:${locIdx}:${kind.toLowerCase()}`),
       settlementId,
       kind,
       name: `${settlementName} ${label}`,
-      bounds: { x, y, width, height },
-      doorTile: { x: x + Math.floor(width / 2), y: y + height },
+      bounds: { x: pos.x, y: pos.y, width, height },
+      doorTile: { x: pos.x + Math.floor(width / 2), y: pos.y + height },
     });
   };
 
@@ -847,7 +1038,7 @@ function buildSpatialChunkHints(
 
   // Register settlements across all chunks their radius touches
   for (const s of settlements) {
-    const pad = s.radius + 4;
+    const pad = s.radius + 8;
     const minCx = Math.floor((s.center.x - pad) / CHUNK_SIZE);
     const maxCx = Math.floor((s.center.x + pad) / CHUNK_SIZE);
     const minCy = Math.floor((s.center.y - pad) / CHUNK_SIZE);
@@ -1056,7 +1247,7 @@ export function generateMacroWorld(options: MacroWorldOptions): MacroWorld {
         continue;
       }
 
-      if (!isAreaValidLand(cx, cy, radius, geo)) {
+      if (!isAreaValidLand(cx, cy, radius, geo, rivers)) {
         continue;
       }
 
@@ -1193,8 +1384,11 @@ export function generateMacroWorld(options: MacroWorldOptions): MacroWorld {
       raw.name,
       raw.type,
       raw.center,
+      raw.radius,
       raw.hasGuildHall,
-      hasWaystone
+      hasWaystone,
+      geo,
+      rivers
     );
 
     return {

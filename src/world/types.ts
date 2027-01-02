@@ -1,4 +1,5 @@
 import {
+  ClockState,
   ContinentId,
   DungeonId,
   LocationId,
@@ -7,6 +8,7 @@ import {
   WaystoneId,
   WorldId,
 } from '@/core';
+import type { NpcSaveDelta, ReputationSaveState } from '@/data/schemas/npcPhase3Schema';
 
 export const CHUNK_SIZE = 32;
 export const DEFAULT_WORLD_CHUNKS_X = 64; // 64 * 32 = 2048 tiles
@@ -346,7 +348,7 @@ export interface WorldMacroMetadata {
   readonly dungeonZoneCount: number;
 }
 
-export interface WorldSavePayload {
+export interface WorldSavePayloadV1 {
   readonly schemaVersion: 1;
   readonly slotId: string;
   readonly savedAtIso: string;
@@ -354,4 +356,17 @@ export interface WorldSavePayload {
   readonly playerPosition: TileCoord;
   readonly unlockedWaystoneIds: readonly string[];
   readonly chunkDeltas: Record<string, ChunkDelta>;
+}
+
+export interface WorldSavePayload {
+  readonly schemaVersion: 2;
+  readonly slotId: string;
+  readonly savedAtIso: string;
+  readonly metadata: WorldMacroMetadata;
+  readonly playerPosition: TileCoord;
+  readonly unlockedWaystoneIds: readonly string[];
+  readonly chunkDeltas: Record<string, ChunkDelta>;
+  readonly npcDeltas: Record<string, NpcSaveDelta>;
+  readonly reputationDelta?: ReputationSaveState;
+  readonly clockState?: ClockState;
 }

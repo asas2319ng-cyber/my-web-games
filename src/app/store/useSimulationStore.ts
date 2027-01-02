@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {
   ClockSnapshot,
+  ClockState,
   ClockStatus,
   Season,
   SimulationEngine,
@@ -10,7 +11,14 @@ import {
 export interface ChronicleEntry {
   readonly id: number;
   readonly timestamp: string;
-  readonly kind: 'overnight' | 'morning' | 'warning' | 'pass_out' | 'status' | 'world';
+  readonly kind:
+    | 'overnight'
+    | 'morning'
+    | 'warning'
+    | 'pass_out'
+    | 'status'
+    | 'world'
+    | 'social';
   readonly message: string;
 }
 
@@ -21,21 +29,26 @@ const SEASONAL_WEATHER_POOL: Record<Season, readonly string[]> = {
   Winter: ['Quiet Frost Morning', 'Silver Snow Flurries', 'Starlit Chill'],
 };
 
-const MAX_CHRONICLE_ENTRIES = 16;
+const MAX_CHRONICLE_ENTRIES = 48;
 
 export interface SimulationStoreState {
   readonly worldId: string;
   readonly seed: string;
   readonly clock: ClockSnapshot;
   readonly weather: string;
+  readonly tomorrowWeather: string;
   readonly overnightPassesRun: number;
   readonly lastPauseReason: string | null;
   readonly chronicle: readonly ChronicleEntry[];
   readonly stepFrame: (deltaRealSeconds: number) => void;
   readonly togglePause: () => void;
   readonly pauseForTabHide: () => void;
+  readonly pauseForDialogue: () => void;
+  readonly resumeFromDialogue: () => void;
   readonly sleepToNextMorning: () => void;
+  readonly restoreClockState: (state: ClockState) => void;
   readonly logWorldEvent: (message: string) => void;
+  readonly logSocialEvent: (message: string) => void;
 }
 
 function createBootstrappedEngine(seed: string): SimulationEngine {
@@ -59,6 +72,7 @@ export function getSimulationEngine(): SimulationEngine {
 }
 
 let nextEntryId = 1;
+let shouldResumeAfterDialogue = false;
 
 function appendEntry(
   list: readonly ChronicleEntry[],
@@ -70,21 +84,26 @@ function appendEntry(
 }
 
 export const useSimulationStore = create<SimulationStoreState>((set, get) => {
-  // Register a deterministic Overnight System to prove the sleep-cycle pipeline end-to-end
+  // Deterministic Overnight Weather & Forecast Pipeline
   engine.registerOvernightSystem({
     id: 'meadow-weather-forecast',
     priority: 10,
     onOvernight: ({ transition, rng }) => {
-      const nextWeather = rng.pick(SEASONAL_WEATHER_POOL[transition.toSeason]);
-      set((state) => ({
-        weather: nextWeather,
-        overnightPassesRun: state.overnightPassesRun + 1,
-        chronicle: appendEntry(state.chronicle, {
-          timestamp: `Y${transition.toYear} ${transition.toSeason} D${transition.toDay}`,
-          kind: 'overnight',
-          message: `Overnight pass completed (${transition.reason}): forecast set to ${nextWeather}.`,
-        }),
-      }));
+      const forecastPool = SEASONAL_WEATHER_POOL[transition.toSeason];
+      const nextTomorrow = rng.pick(forecastPool);
+      set((state) => {
+        const todayWeather = state.tomorrowWeather;
+        return {
+          weather: todayWeather,
+          tomorrowWeather: nextTomorrow,
+          overnightPassesRun: state.overnightPassesRun + 1,
+          chronicle: appendEntry(state.chronicle, {
+            timestamp: `Y${transition.toYear} ${transition.toSeason} D${transition.toDay}`,
+            kind: 'overnight',
+            message: `Overnight pass completed (${transition.reason}): weather is ${todayWeather}; tomorrow's forecast is ${nextTomorrow}.`,
+          }),
+        };
+      });
     },
   });
 
@@ -126,6 +145,15 @@ export const useSimulationStore = create<SimulationStoreState>((set, get) => {
 
   engine.events.on('ON_CLOCK_STATUS_CHANGE', ({ status, reason }) => {
     const nextStatus: ClockStatus = status;
+    // Do not clutter chronicle on routine dialogue auto-pause/resume
+    if (reason === 'dialogue') {
+      set({
+        clock: engine.clock.getSnapshot(),
+        lastPauseReason: nextStatus === 'PAUSED' ? reason : null,
+      });
+      return;
+    }
+
     set((state) => ({
       clock: engine.clock.getSnapshot(),
       lastPauseReason: nextStatus === 'PAUSED' ? reason : null,
@@ -143,13 +171,16 @@ export const useSimulationStore = create<SimulationStoreState>((set, get) => {
   });
 
   const initialClock = engine.clock.getSnapshot();
-  const initialWeather = engine.rng.fork('initial-weather').pick(SEASONAL_WEATHER_POOL.Spring);
+  const weatherRng = engine.rng.fork('initial-weather');
+  const initialWeather = weatherRng.pick(SEASONAL_WEATHER_POOL.Spring);
+  const initialTomorrowWeather = weatherRng.pick(SEASONAL_WEATHER_POOL.Spring);
 
   return {
     worldId,
     seed: INITIAL_SEED,
     clock: initialClock,
     weather: initialWeather,
+    tomorrowWeather: initialTomorrowWeather,
     overnightPassesRun: 0,
     lastPauseReason: null,
     chronicle: [
@@ -157,7 +188,7 @@ export const useSimulationStore = create<SimulationStoreState>((set, get) => {
         id: 0,
         timestamp: `Y1 Spring D1 06:00`,
         kind: 'morning',
-        message: `Welcome to Living World (${worldId}). Fixed 1x pace active.`,
+        message: `Welcome to Living World (${worldId}). Fixed 1x pace active — tap any villager to meet them.`,
       },
     ],
     stepFrame: (deltaRealSeconds: number) => {
@@ -178,6 +209,7 @@ export const useSimulationStore = create<SimulationStoreState>((set, get) => {
       }
     },
     togglePause: () => {
+      shouldResumeAfterDialogue = false;
       if (engine.clock.getStatus() === 'RUNNING') {
         engine.pause('user');
       } else {
@@ -189,14 +221,43 @@ export const useSimulationStore = create<SimulationStoreState>((set, get) => {
         engine.pause('tab_hidden');
       }
     },
+    pauseForDialogue: () => {
+      if (engine.clock.getStatus() === 'RUNNING') {
+        shouldResumeAfterDialogue = true;
+        engine.pause('dialogue');
+      } else {
+        shouldResumeAfterDialogue = false;
+      }
+    },
+    resumeFromDialogue: () => {
+      if (shouldResumeAfterDialogue && engine.clock.getStatus() === 'PAUSED') {
+        shouldResumeAfterDialogue = false;
+        engine.resume('dialogue');
+      } else {
+        shouldResumeAfterDialogue = false;
+      }
+    },
     sleepToNextMorning: () => {
       engine.requestSleepTransition();
+    },
+    restoreClockState: (clockState: ClockState) => {
+      engine.clock.restoreState(clockState);
+      set({ clock: engine.clock.getSnapshot() });
     },
     logWorldEvent: (message: string) => {
       set((state) => ({
         chronicle: appendEntry(state.chronicle, {
           timestamp: `Y${state.clock.year} ${state.clock.season} D${state.clock.day} ${state.clock.formattedTime}`,
           kind: 'world',
+          message,
+        }),
+      }));
+    },
+    logSocialEvent: (message: string) => {
+      set((state) => ({
+        chronicle: appendEntry(state.chronicle, {
+          timestamp: `Y${state.clock.year} ${state.clock.season} D${state.clock.day} ${state.clock.formattedTime}`,
+          kind: 'social',
           message,
         }),
       }));

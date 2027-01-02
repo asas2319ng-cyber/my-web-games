@@ -3,13 +3,31 @@
 @layer base {
   :root {
     color-scheme: dark;
+    --target-size: 44px;
   }
 
   html,
   body,
   #root {
-    min-height: 100dvh;
+    width: 100vw;
+    height: 100dvh;
     margin: 0;
+    padding: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
+    background-color: #0e1626;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  p,
+  li {
+    text-wrap: pretty;
   }
 
   :where(button, a, [tabindex="0"]):focus-visible {
@@ -21,6 +39,57 @@
 .pixel-canvas {
   image-rendering: pixelated;
   image-rendering: crisp-edges;
+  touch-action: none;
+}
+
+/* Native <dialog> modal scroll containment & top-layer backdrop */
+dialog.lw-modal {
+  margin: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #f5ecd7;
+  max-width: min(94vw, 64rem);
+  max-height: calc(100dvh - 2rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  width: 100%;
+  overflow: visible;
+}
+
+dialog.lw-modal[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.lw-modal:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.lw-modal::backdrop {
+  background: rgba(8, 6, 16, 0.64);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Safe-area corner HUD helpers for iPad Safari */
+.hud-top-left {
+  top: max(0.75rem, env(safe-area-inset-top, 0px));
+  left: max(0.75rem, env(safe-area-inset-left, 0px));
+}
+
+.hud-top-right {
+  top: max(0.75rem, env(safe-area-inset-top, 0px));
+  right: max(0.75rem, env(safe-area-inset-right, 0px));
+}
+
+.hud-bottom-left {
+  bottom: max(0.85rem, env(safe-area-inset-bottom, 0px));
+  left: max(0.85rem, env(safe-area-inset-left, 0px));
+}
+
+.hud-bottom-right {
+  bottom: max(0.85rem, env(safe-area-inset-bottom, 0px));
+  right: max(0.85rem, env(safe-area-inset-right, 0px));
 }
 
 /* Accessible styled native <progress> bars (separate vendor pseudo-elements) */

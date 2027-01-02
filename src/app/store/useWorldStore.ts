@@ -1,5 +1,8 @@
 import { create } from 'zustand';
-import { NpcId, SettlementId, WaystoneId } from '@/core';
+import { NpcId, SeededRNG, SettlementId, WaystoneId } from '@/core';
+import {
+  NpcRelationshipEdge,
+} from '@/data/schemas/npcPhase3Schema';
 import {
   ChunkDelta,
   ChunkKey,
@@ -13,14 +16,19 @@ import {
   generateMacroWorld,
 } from '@/world';
 import {
+  DialogueTopicId,
+  DialogueTurn,
   LodPerformanceTelemetry,
   LodSimulationManager,
   NpcRosterDescriptor,
+  OtherNpcSocialContext,
   RenderableNpcSnapshot,
+  ReputationSummarySnapshot,
   SettlementRosterSummary,
   WorldMapTravelerMarker,
 } from '@/simulation';
 import {
+  WORLD_SAVE_SCHEMA_VERSION,
   loadWorldFromIndexedDB,
   saveWorldToIndexedDB,
   serializeWorldState,
@@ -30,12 +38,19 @@ import {
   useSimulationStore,
 } from '@/app/store/useSimulationStore';
 
-export type ExplorerViewMode = 'local' | 'world_map';
+export type ActiveModalKind =
+  | 'none'
+  | 'world_map'
+  | 'chronicle'
+  | 'npc_profile'
+  | 'dialogue'
+  | 'save_load';
+
 export type FacingDirection = 'up' | 'down' | 'left' | 'right';
 
 export const DEFAULT_LOCAL_VIEWPORT_TILES = {
-  widthTiles: 44,
-  heightTiles: 26,
+  widthTiles: 48,
+  heightTiles: 30,
 } as const;
 
 export const DEFAULT_SAVE_SLOT = 'living-world-main';
@@ -75,7 +90,7 @@ function createStreamManager(
     preloadMarginChunks: 1,
     directionalLookaheadChunks: 1,
     preloadBudgetPerUpdate: 2,
-    maxLoadedChunks: 42,
+    maxLoadedChunks: 48,
     evictionMarginChunks: 2,
     initialDeltas,
     onChunkEvicted: (key) => {
@@ -88,11 +103,14 @@ function createStreamManager(
 
 let activeStreamManager: ChunkStreamManager = createStreamManager(activeWorld);
 let activeWaystoneSystem: WaystoneSystem = new WaystoneSystem(activeWorld);
+let currentViewportTiles: { widthTiles: number; heightTiles: number } = {
+  ...DEFAULT_LOCAL_VIEWPORT_TILES,
+};
 
 const initialMetrics = activeStreamManager.ensureSightRingLoaded(
   activeWorld.spawnPoint.x,
   activeWorld.spawnPoint.y,
-  DEFAULT_LOCAL_VIEWPORT_TILES
+  currentViewportTiles
 );
 
 let activeLodManager: LodSimulationManager = new LodSimulationManager(
@@ -101,21 +119,33 @@ let activeLodManager: LodSimulationManager = new LodSimulationManager(
 );
 activeLodManager.syncWithStreaming(initialMetrics, activeWorld.spawnPoint, true);
 
-const initialNearbyNpcs = activeLodManager.getNearbyNpcs(activeWorld.spawnPoint, 16);
+const initialNearbyNpcs = activeLodManager.getNearbyNpcs(activeWorld.spawnPoint, 18);
 const initialSelectedNpcId: NpcId | null = initialNearbyNpcs[0]?.id ?? null;
 
+let dialogueTurnCounter = 0;
+
 export interface SaveStatusInfo {
+  readonly schemaVersion: number;
   readonly slotId: string;
   readonly bytes: number;
   readonly savedAtIso: string;
   readonly deltaCount: number;
+  readonly npcDeltaCount: number;
+}
+
+export interface ActiveDialogueSession {
+  readonly npcId: NpcId;
+  readonly history: readonly DialogueTurn[];
+  readonly latestTurn: DialogueTurn;
+  readonly ended: boolean;
 }
 
 export interface WorldExplorerState {
   readonly world: MacroWorld;
   readonly playerPosition: TileCoord;
   readonly facing: FacingDirection;
-  readonly activeView: ExplorerViewMode;
+  readonly activeModal: ActiveModalKind;
+  readonly showDebugOverlay: boolean;
   readonly showRingOverlay: boolean;
   readonly showNpcLabels: boolean;
   readonly streamingMetrics: StreamingMetrics;
@@ -123,48 +153,69 @@ export interface WorldExplorerState {
   readonly selectedSettlementId: SettlementId | null;
   readonly selectedWaystoneId: WaystoneId | null;
   readonly selectedNpcId: NpcId | null;
+  readonly dialogueSession: ActiveDialogueSession | null;
   readonly lodTelemetry: LodPerformanceTelemetry;
   readonly nearbyNpcs: readonly NpcRosterDescriptor[];
   readonly populationRevision: number;
   readonly deltaCount: number;
+  readonly npcDeltaCount: number;
   readonly lastSaveInfo: SaveStatusInfo | null;
   readonly statusBanner: string | null;
 
-  readonly setActiveView: (view: ExplorerViewMode) => void;
+  readonly openModal: (modal: Exclude<ActiveModalKind, 'dialogue'>) => void;
+  readonly closeModal: () => void;
+  readonly toggleDebugOverlay: () => void;
   readonly toggleRingOverlay: () => void;
   readonly toggleNpcLabels: () => void;
+  readonly updateViewportTiles: (widthTiles: number, heightTiles: number) => void;
   readonly selectSettlement: (id: SettlementId | null) => void;
   readonly selectWaystone: (id: WaystoneId | null) => void;
   readonly selectNpc: (id: NpcId | null) => void;
+  readonly openNpcProfile: (id: NpcId) => void;
+  readonly openDialogueWithNpc: (id: NpcId) => void;
+  readonly chooseDialogueTopic: (topic: Exclude<DialogueTopicId, 'opening' | 'gift_reaction'>) => void;
+  readonly giveGiftInDialogue: (itemName: string) => void;
+  readonly interactNearest: () => void;
   readonly movePlayer: (dx: number, dy: number) => void;
   readonly tillCurrentTile: () => void;
   readonly teleportToWaystone: (targetId: WaystoneId) => boolean;
   readonly saveWorld: () => Promise<void>;
   readonly loadWorld: () => Promise<void>;
+  readonly dismissStatusBanner: () => void;
   readonly getLoadedChunk: (cx: number, cy: number) => LoadedChunk | undefined;
   readonly isWaystoneUnlocked: (id: WaystoneId) => boolean;
   readonly getNearestSettlement: () => string;
+  readonly getNearestSettlementNode: () => { readonly id: SettlementId; readonly name: string };
   readonly getCurrentRegionName: () => string;
+  readonly getInteractTargetLabel: () => string;
   readonly getVisibleNpcs: () => readonly RenderableNpcSnapshot[];
   readonly getNpcDetail: (id: NpcId) => NpcRosterDescriptor | undefined;
+  readonly getNpcPlayerRelationship: (id: NpcId) => NpcRelationshipEdge;
+  readonly getNpcSocialCircle: (id: NpcId) => readonly OtherNpcSocialContext[];
+  readonly getCurrentReputationSummary: () => ReputationSummarySnapshot;
   readonly getSettlementRoster: (id: SettlementId) => SettlementRosterSummary | undefined;
   readonly getActiveTravelerMarkers: () => readonly WorldMapTravelerMarker[];
 }
 
-function findNearestSettlementName(world: MacroWorld, pos: TileCoord): string {
-  let closestName = 'Wilderness';
+function findNearestSettlement(world: MacroWorld, pos: TileCoord): {
+  readonly id: SettlementId;
+  readonly name: string;
+  readonly label: string;
+} {
+  let closest = world.settlements[0]!;
   let bestDist = Number.POSITIVE_INFINITY;
   for (const s of world.settlements) {
     const dist = Math.hypot(s.center.x - pos.x, s.center.y - pos.y);
     if (dist < bestDist) {
       bestDist = dist;
-      closestName =
-        dist <= s.radius + 4
-          ? `${s.name} (${s.type})`
-          : `Near ${s.name} (${Math.round(dist)}t)`;
+      closest = s;
     }
   }
-  return closestName;
+  const label =
+    bestDist <= closest.radius + 5
+      ? `${closest.name} (${closest.type})`
+      : `Near ${closest.name} (${Math.round(bestDist)}t)`;
+  return { id: closest.id, name: closest.name, label };
 }
 
 function findNearestRegionName(world: MacroWorld, pos: TileCoord): string {
@@ -180,8 +231,24 @@ function findNearestRegionName(world: MacroWorld, pos: TileCoord): string {
   return bestName;
 }
 
+function findNearestWaystoneInRange(
+  world: MacroWorld,
+  pos: TileCoord,
+  maxRangeTiles: number
+): WaystoneNode | null {
+  let best: WaystoneNode | null = null;
+  let bestDist = maxRangeTiles;
+  for (const ws of world.waystones) {
+    const d = Math.hypot(ws.position.x - pos.x, ws.position.y - pos.y);
+    if (d <= bestDist) {
+      bestDist = d;
+      best = ws;
+    }
+  }
+  return best;
+}
+
 export const useWorldStore = create<WorldExplorerState>((set, get) => {
-  // Wire headless Multi-Tier LOD Population systems into the canonical SimulationEngine
   const simEngine = getSimulationEngine();
   let uiSyncAccumulatorSec = 0;
 
@@ -193,11 +260,11 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       activeLodManager.tick(deltaRealSeconds, clock, rng, currentPos);
 
       uiSyncAccumulatorSec += deltaRealSeconds;
-      if (uiSyncAccumulatorSec >= 0.35) {
+      if (uiSyncAccumulatorSec >= 0.4) {
         uiSyncAccumulatorSec = 0;
         set((state) => ({
           lodTelemetry: activeLodManager.getPerformanceTelemetry(),
-          nearbyNpcs: activeLodManager.getNearbyNpcs(state.playerPosition, 16),
+          nearbyNpcs: activeLodManager.getNearbyNpcs(state.playerPosition, 18),
           populationRevision: state.populationRevision + 1,
         }));
       }
@@ -212,12 +279,13 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       const report = activeLodManager.onOvernightPass(transition, rng, currentPos);
       useSimulationStore
         .getState()
-        .logWorldEvent(
-          `Population overnight pass: ${report.totalNpcsUpdated.toLocaleString()} NPCs rested, ${report.birthdaysCelebrated} birthdays, ${report.travelersAdvanced} road arrivals.`
+        .logSocialEvent(
+          `Overnight Mind & Population Pass: ${report.totalNpcsUpdated.toLocaleString()} NPCs rested · ${report.memoriesPromoted} long-term memories consolidated · ${report.memoriesDecayed} short-term decayed · ${report.birthdaysCelebrated} birthdays.`
         );
       set((state) => ({
         lodTelemetry: activeLodManager.getPerformanceTelemetry(),
-        nearbyNpcs: activeLodManager.getNearbyNpcs(state.playerPosition, 16),
+        nearbyNpcs: activeLodManager.getNearbyNpcs(state.playerPosition, 18),
+        npcDeltaCount: Object.keys(activeLodManager.exportNpcDeltas()).length,
         populationRevision: state.populationRevision + 1,
       }));
     },
@@ -227,26 +295,84 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
     world: activeWorld,
     playerPosition: { ...activeWorld.spawnPoint },
     facing: 'down',
-    activeView: 'local',
-    showRingOverlay: true,
+    activeModal: 'none',
+    showDebugOverlay: false,
+    showRingOverlay: false,
     showNpcLabels: false,
     streamingMetrics: initialMetrics,
     unlockedWaystoneIds: activeWaystoneSystem.getUnlockedIds(),
     selectedSettlementId: activeWorld.starterSettlementId,
     selectedWaystoneId: null,
     selectedNpcId: initialSelectedNpcId,
+    dialogueSession: null,
     lodTelemetry: activeLodManager.getPerformanceTelemetry(),
     nearbyNpcs: initialNearbyNpcs,
     populationRevision: 0,
     deltaCount: 0,
+    npcDeltaCount: 0,
     lastSaveInfo: null,
     statusBanner: null,
 
-    setActiveView: (view) => set({ activeView: view }),
+    openModal: (modal) => {
+      const prev = get().activeModal;
+      if (prev === 'dialogue') {
+        useSimulationStore.getState().resumeFromDialogue();
+      }
+      set({
+        activeModal: modal,
+        dialogueSession: null,
+      });
+    },
 
-    toggleRingOverlay: () => set((s) => ({ showRingOverlay: !s.showRingOverlay })),
+    closeModal: () => {
+      const prev = get().activeModal;
+      if (prev === 'dialogue') {
+        useSimulationStore.getState().resumeFromDialogue();
+      }
+      set({
+        activeModal: 'none',
+        dialogueSession: null,
+      });
+    },
 
-    toggleNpcLabels: () => set((s) => ({ showNpcLabels: !s.showNpcLabels })),
+    toggleDebugOverlay: () =>
+      set((s) => {
+        const next = !s.showDebugOverlay;
+        return {
+          showDebugOverlay: next,
+          showRingOverlay: next,
+        };
+      }),
+
+    toggleRingOverlay: () =>
+      set((s) => ({ showRingOverlay: !s.showRingOverlay })),
+
+    toggleNpcLabels: () =>
+      set((s) => ({ showNpcLabels: !s.showNpcLabels })),
+
+    updateViewportTiles: (widthTiles, heightTiles) => {
+      const clampedW = Math.max(24, Math.min(110, Math.ceil(widthTiles)));
+      const clampedH = Math.max(18, Math.min(80, Math.ceil(heightTiles)));
+      if (
+        Math.abs(clampedW - currentViewportTiles.widthTiles) < 3 &&
+        Math.abs(clampedH - currentViewportTiles.heightTiles) < 3
+      ) {
+        return;
+      }
+      currentViewportTiles = { widthTiles: clampedW, heightTiles: clampedH };
+      const pos = get().playerPosition;
+      const metrics = activeStreamManager.ensureSightRingLoaded(
+        pos.x,
+        pos.y,
+        currentViewportTiles
+      );
+      activeLodManager.syncWithStreaming(metrics, pos);
+      set({
+        streamingMetrics: metrics,
+        lodTelemetry: activeLodManager.getPerformanceTelemetry(),
+        nearbyNpcs: activeLodManager.getNearbyNpcs(pos, 18),
+      });
+    },
 
     selectSettlement: (id) =>
       set({ selectedSettlementId: id, selectedWaystoneId: null }),
@@ -255,6 +381,164 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       set({ selectedWaystoneId: id, selectedSettlementId: null }),
 
     selectNpc: (id) => set({ selectedNpcId: id }),
+
+    openNpcProfile: (id) => {
+      const prev = get().activeModal;
+      if (prev === 'dialogue') {
+        useSimulationStore.getState().resumeFromDialogue();
+      }
+      set({
+        selectedNpcId: id,
+        activeModal: 'npc_profile',
+        dialogueSession: null,
+      });
+    },
+
+    openDialogueWithNpc: (id) => {
+      const sim = useSimulationStore.getState();
+      sim.pauseForDialogue();
+      dialogueTurnCounter += 1;
+      const rng = new SeededRNG(
+        `${activeWorld.seed}::dlg::${id}::d${sim.clock.totalDaysElapsed}::t${dialogueTurnCounter}`
+      );
+      const latestNews = sim.chronicle.find((c) => c.kind === 'world')?.message;
+      const res = activeLodManager.converseWithNpc({
+        npcId: id,
+        topic: 'opening',
+        clock: sim.clock,
+        weather: sim.weather,
+        tomorrowWeather: sim.tomorrowWeather,
+        recentChronicleRumor: latestNews,
+        rng,
+      });
+      if (res === null) {
+        sim.resumeFromDialogue();
+        return;
+      }
+      sim.logSocialEvent(
+        `Spoke with ${res.turn.speakerName} (${res.turn.speakerRole} · ${res.turn.voiceLabel}).`
+      );
+      set((state) => ({
+        selectedNpcId: id,
+        activeModal: 'dialogue',
+        dialogueSession: {
+          npcId: id,
+          history: [res.turn],
+          latestTurn: res.turn,
+          ended: false,
+        },
+        npcDeltaCount: Object.keys(activeLodManager.exportNpcDeltas()).length,
+        populationRevision: state.populationRevision + 1,
+      }));
+    },
+
+    chooseDialogueTopic: (topic) => {
+      const session = get().dialogueSession;
+      if (session === null) return;
+      const sim = useSimulationStore.getState();
+      dialogueTurnCounter += 1;
+      const rng = new SeededRNG(
+        `${activeWorld.seed}::dlg::${session.npcId}::${topic}::d${sim.clock.totalDaysElapsed}::t${dialogueTurnCounter}`
+      );
+      const latestNews = sim.chronicle.find((c) => c.kind === 'world')?.message;
+      const res = activeLodManager.converseWithNpc({
+        npcId: session.npcId,
+        topic,
+        clock: sim.clock,
+        weather: sim.weather,
+        tomorrowWeather: sim.tomorrowWeather,
+        recentChronicleRumor: latestNews,
+        rng,
+      });
+      if (res === null) return;
+
+      if (res.relationship?.milestoneReached) {
+        sim.logSocialEvent(
+          `Bond Milestone! Reached Heart Tier ${res.relationship.edge.heartTier}/10 with ${res.turn.speakerName}.`
+        );
+      }
+
+      set((state) => ({
+        dialogueSession: {
+          npcId: session.npcId,
+          history: [...session.history, res.turn],
+          latestTurn: res.turn,
+          ended: topic === 'farewell',
+        },
+        npcDeltaCount: Object.keys(activeLodManager.exportNpcDeltas()).length,
+        populationRevision: state.populationRevision + 1,
+      }));
+    },
+
+    giveGiftInDialogue: (itemName) => {
+      const session = get().dialogueSession;
+      if (session === null) return;
+      const sim = useSimulationStore.getState();
+      dialogueTurnCounter += 1;
+      const rng = new SeededRNG(
+        `${activeWorld.seed}::gift::${session.npcId}::${itemName}::t${dialogueTurnCounter}`
+      );
+      const res = activeLodManager.giveGiftToNpc({
+        npcId: session.npcId,
+        itemName,
+        clock: sim.clock,
+        weather: sim.weather,
+        tomorrowWeather: sim.tomorrowWeather,
+        rng,
+      });
+      if (res === null) return;
+
+      sim.logSocialEvent(
+        `Gifted ${itemName} to ${res.turn.speakerName} (${res.giftResult.reactionTier.toUpperCase()} · Heart ${res.giftResult.relationship.edge.heartTier}/10).`
+      );
+
+      set((state) => ({
+        dialogueSession: {
+          npcId: session.npcId,
+          history: [...session.history, res.turn],
+          latestTurn: res.turn,
+          ended: false,
+        },
+        npcDeltaCount: Object.keys(activeLodManager.exportNpcDeltas()).length,
+        populationRevision: state.populationRevision + 1,
+      }));
+    },
+
+    interactNearest: () => {
+      const state = get();
+      const nearWaystone = findNearestWaystoneInRange(
+        state.world,
+        state.playerPosition,
+        2.2
+      );
+      if (nearWaystone !== null) {
+        const newlyUnlocked = activeWaystoneSystem.checkProximityUnlock(
+          state.playerPosition.x,
+          state.playerPosition.y
+        );
+        if (newlyUnlocked.length > 0) {
+          set({
+            unlockedWaystoneIds: activeWaystoneSystem.getUnlockedIds(),
+            statusBanner: `Attuned ${nearWaystone.name}! Opening Waystone Map.`,
+          });
+        }
+        set({
+          selectedWaystoneId: nearWaystone.id,
+          selectedSettlementId: null,
+          activeModal: 'world_map',
+        });
+        return;
+      }
+
+      const closestNpc = state.nearbyNpcs[0];
+      if (closestNpc !== undefined) {
+        get().openDialogueWithNpc(closestNpc.id);
+      } else {
+        set({
+          statusBanner: 'No villagers or Waystones close by — walk toward town to chat.',
+        });
+      }
+    },
 
     movePlayer: (dx, dy) => {
       const state = get();
@@ -300,7 +584,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
         {
           centerX: finalX,
           centerY: finalY,
-          ...DEFAULT_LOCAL_VIEWPORT_TILES,
+          ...currentViewportTiles,
         },
         { x: Math.sign(dx), y: Math.sign(dy) }
       );
@@ -324,7 +608,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
         facing,
         streamingMetrics: nextMetrics,
         lodTelemetry: activeLodManager.getPerformanceTelemetry(),
-        nearbyNpcs: activeLodManager.getNearbyNpcs(nextPos, 16),
+        nearbyNpcs: activeLodManager.getNearbyNpcs(nextPos, 18),
         unlockedWaystoneIds:
           newlyUnlocked.length > 0
             ? activeWaystoneSystem.getUnlockedIds()
@@ -363,7 +647,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       set({
         deltaCount: totalDeltas,
         streamingMetrics: activeStreamManager.getStreamingMetrics(),
-        statusBanner: `Tilled soil & planted sprout at (${tx}, ${ty}) — saved in ChunkDelta [${delta.chunkKey}].`,
+        statusBanner: `Tilled soil & planted sprout at (${tx}, ${ty}).`,
       });
     },
 
@@ -371,7 +655,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       const result = activeWaystoneSystem.teleportToWaystone(
         targetId,
         activeStreamManager,
-        DEFAULT_LOCAL_VIEWPORT_TILES
+        currentViewportTiles
       );
 
       if (
@@ -387,7 +671,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
 
       const destPos = { ...result.destination };
       activeLodManager.syncWithStreaming(result.streamingMetrics, destPos, true);
-      const refreshedNearby = activeLodManager.getNearbyNpcs(destPos, 16);
+      const refreshedNearby = activeLodManager.getNearbyNpcs(destPos, 18);
 
       const targetName = result.target?.name ?? targetId;
       useSimulationStore
@@ -398,7 +682,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
 
       set({
         playerPosition: destPos,
-        activeView: 'local',
+        activeModal: 'none',
         streamingMetrics: result.streamingMetrics,
         lodTelemetry: activeLodManager.getPerformanceTelemetry(),
         nearbyNpcs: refreshedNearby,
@@ -411,31 +695,42 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
 
     saveWorld: async () => {
       const state = get();
+      const npcDeltas = activeLodManager.exportNpcDeltas();
+      const reputationDelta = activeLodManager.reputation.exportSaveState();
+      const clockState = getSimulationEngine().clock.getState();
+
       const payload = serializeWorldState({
         slotId: DEFAULT_SAVE_SLOT,
         world: state.world,
         playerPosition: state.playerPosition,
         streamManager: activeStreamManager,
         waystoneSystem: activeWaystoneSystem,
+        npcDeltas,
+        reputationDelta,
+        clockState,
       });
 
       const res = await saveWorldToIndexedDB(payload);
       const deltaCount = Object.keys(payload.chunkDeltas).length;
+      const npcDeltaCount = Object.keys(payload.npcDeltas).length;
       const kb = (res.bytes / 1024).toFixed(2);
       useSimulationStore
         .getState()
         .logWorldEvent(
-          `World saved to IndexedDB (${kb} KB · ${payload.unlockedWaystoneIds.length} Waystones · ${deltaCount} Chunk Deltas).`
+          `Saved World Schema v${WORLD_SAVE_SCHEMA_VERSION} to IndexedDB (${kb} KB · ${payload.unlockedWaystoneIds.length} Waystones · ${deltaCount} Chunk Deltas · ${npcDeltaCount} NPC Deltas).`
         );
 
       set({
+        npcDeltaCount,
         lastSaveInfo: {
+          schemaVersion: payload.schemaVersion,
           slotId: res.slotId,
           bytes: res.bytes,
           savedAtIso: payload.savedAtIso,
           deltaCount,
+          npcDeltaCount,
         },
-        statusBanner: `Saved compact world snapshot to IndexedDB (${kb} KB).`,
+        statusBanner: `Saved Schema v2 to IndexedDB (${kb} KB · ${npcDeltaCount} NPC deltas).`,
       });
     },
 
@@ -464,17 +759,25 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       const metrics = activeStreamManager.ensureSightRingLoaded(
         loaded.playerPosition.x,
         loaded.playerPosition.y,
-        DEFAULT_LOCAL_VIEWPORT_TILES
+        currentViewportTiles
       );
 
       activeLodManager = new LodSimulationManager(activeWorld, activeStreamManager);
+      const restoredNpcs = activeLodManager.applyNpcDeltas(
+        loaded.npcDeltas,
+        loaded.reputationDelta
+      );
       activeLodManager.syncWithStreaming(metrics, loaded.playerPosition, true);
-      const refreshedNearby = activeLodManager.getNearbyNpcs(loaded.playerPosition, 16);
+      const refreshedNearby = activeLodManager.getNearbyNpcs(loaded.playerPosition, 18);
+
+      if (loaded.clockState !== undefined) {
+        useSimulationStore.getState().restoreClockState(loaded.clockState);
+      }
 
       useSimulationStore
         .getState()
         .logWorldEvent(
-          `Restored world "${loaded.metadata.seed}" from IndexedDB (${loaded.unlockedWaystoneIds.length} Waystones, ${Object.keys(loaded.chunkDeltas).length} Chunk Deltas).`
+          `Restored Schema v${loaded.schemaVersion} world "${loaded.metadata.seed}" (${loaded.unlockedWaystoneIds.length} Waystones, ${Object.keys(loaded.chunkDeltas).length} Chunk Deltas, ${restoredNpcs} NPC Deltas).`
         );
 
       set({
@@ -486,9 +789,13 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
         selectedNpcId: refreshedNearby[0]?.id ?? null,
         unlockedWaystoneIds: activeWaystoneSystem.getUnlockedIds(),
         deltaCount: Object.keys(loaded.chunkDeltas).length,
-        statusBanner: `Restored saved world at (${Math.round(loaded.playerPosition.x)}, ${Math.round(loaded.playerPosition.y)}).`,
+        npcDeltaCount: restoredNpcs,
+        populationRevision: get().populationRevision + 1,
+        statusBanner: `Restored Schema v2 save (${restoredNpcs} NPC minds/memories restored).`,
       });
     },
+
+    dismissStatusBanner: () => set({ statusBanner: null }),
 
     getLoadedChunk: (cx, cy) => activeStreamManager.getChunk(cx, cy),
 
@@ -496,7 +803,13 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
 
     getNearestSettlement: () => {
       const { world, playerPosition } = get();
-      return findNearestSettlementName(world, playerPosition);
+      return findNearestSettlement(world, playerPosition).label;
+    },
+
+    getNearestSettlementNode: () => {
+      const { world, playerPosition } = get();
+      const nearest = findNearestSettlement(world, playerPosition);
+      return { id: nearest.id, name: nearest.name };
     },
 
     getCurrentRegionName: () => {
@@ -504,9 +817,32 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       return findNearestRegionName(world, playerPosition);
     },
 
+    getInteractTargetLabel: () => {
+      const { world, playerPosition, nearbyNpcs } = get();
+      const ws = findNearestWaystoneInRange(world, playerPosition, 2.2);
+      if (ws !== null) {
+        return 'Waystone';
+      }
+      const closest = nearbyNpcs[0];
+      if (closest !== undefined) {
+        return `Talk: ${closest.givenName}`;
+      }
+      return 'Talk / Interact';
+    },
+
     getVisibleNpcs: () => activeLodManager.getVisibleRenderSnapshots(),
 
     getNpcDetail: (id) => activeLodManager.getNpcById(id),
+
+    getNpcPlayerRelationship: (id) => activeLodManager.relationships.getPlayerRelationship(id),
+
+    getNpcSocialCircle: (id) => activeLodManager.getNpcSocialCircleDetails(id),
+
+    getCurrentReputationSummary: () => {
+      const { world, playerPosition } = get();
+      const nearest = findNearestSettlement(world, playerPosition);
+      return activeLodManager.reputation.getSummaryForSettlement(nearest.id);
+    },
 
     getSettlementRoster: (id) => activeLodManager.getSettlementRoster(id),
 
