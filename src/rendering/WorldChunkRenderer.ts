@@ -1,5 +1,13 @@
 import { ClockSnapshot, NpcId, Season, WaystoneId } from '@/core';
-import { RenderableNpcSnapshot } from '@/simulation';
+import {
+  CompanionPet,
+  FarmPlotState,
+  MOUNT_SPECS,
+  PET_SPECS,
+  RenderableNpcSnapshot,
+  RidingMount,
+  WeatherType,
+} from '@/simulation';
 import {
   CHUNK_SIZE,
   ChunkKey,
@@ -295,6 +303,11 @@ export class WorldChunkRenderer {
     readonly selectedNpcId?: NpcId | null;
     readonly hoveredNpcId?: NpcId | null;
     readonly showNpcLabels?: boolean;
+    readonly weatherType?: WeatherType;
+    readonly farmPlots?: readonly FarmPlotState[];
+    readonly activePet?: CompanionPet | null;
+    readonly activeMount?: RidingMount | null;
+    readonly isMounted?: boolean;
   }): void {
     const {
       ctx,
@@ -312,6 +325,11 @@ export class WorldChunkRenderer {
       selectedNpcId = null,
       hoveredNpcId = null,
       showNpcLabels = false,
+      weatherType = 'Sunny',
+      farmPlots = [],
+      activePet = null,
+      activeMount = null,
+      isMounted = false,
     } = params;
 
     if (this.cachedSeason !== clock.season) {
@@ -350,6 +368,40 @@ export class WorldChunkRenderer {
       }
     }
 
+    // 1b. Dynamic Farm Plot overlays (watered soil moisture, crop growth stages & harvest sparkle)
+    for (const plot of farmPlots) {
+      const sx = Math.round(plot.x * TILE_PX - camOriginPxX);
+      const sy = Math.round(plot.y * TILE_PX - camOriginPxY);
+      if (sx < -TILE_PX || sy < -TILE_PX || sx > width + TILE_PX || sy > height + TILE_PX) {
+        continue;
+      }
+      ctx.fillStyle = plot.watered ? '#3b2415' : '#6c472c';
+      ctx.fillRect(sx + 1, sy + 1, TILE_PX - 2, TILE_PX - 2);
+      if (plot.watered) {
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.25)';
+        ctx.fillRect(sx + 2, sy + 2, TILE_PX - 4, 2);
+      }
+      if (plot.cropId !== null) {
+        if (plot.withered) {
+          ctx.fillStyle = '#78716c';
+          ctx.fillRect(sx + 6, sy + 8, 8, 7);
+          ctx.fillStyle = '#a8a29e';
+          ctx.fillRect(sx + 8, sy + 5, 4, 4);
+        } else {
+          const ratio = plot.maxGrowthStage > 0 ? plot.growthStage / plot.maxGrowthStage : 0;
+          const h = Math.max(4, Math.round(4 + ratio * 10));
+          const isMagic = plot.cropId === 'starlight_lotus' || plot.cropId === 'ley_clover';
+          ctx.fillStyle = isMagic ? '#38bdf8' : plot.readyToHarvest ? '#eab308' : '#4ade80';
+          ctx.fillRect(sx + 5, sy + TILE_PX - 3 - h, 10, h);
+          if (plot.readyToHarvest) {
+            const glint = Math.sin(elapsedSeconds * 5 + plot.x) > 0;
+            ctx.fillStyle = isMagic ? '#e879f9' : glint ? '#fef08a' : '#f59e0b';
+            ctx.fillRect(sx + 7, sy + 3, 6, 5);
+          }
+        }
+      }
+    }
+
     // 2. Dynamic glowing Arcane Waystone runes (locked = violet pulse, unlocked = bright cyan aura)
     const pulse = 0.6 + 0.4 * Math.sin(elapsedSeconds * 3.5);
     for (const ws of world.waystones) {
@@ -382,7 +434,25 @@ export class WorldChunkRenderer {
       ctx.fillText(label, sx + 10, sy - 8);
     }
 
-    // 3. Depth-sorted Visible Sight Ring NPCs + Cozy Explorer Avatar
+    // 2b. Parked active Mount (when dismounted and outside stable)
+    if (activeMount !== null && !isMounted && activeMount.stabledAtSettlementId === null) {
+      const mx = Math.round(activeMount.parkedPosition.x * TILE_PX - camOriginPxX + TILE_PX * 0.5);
+      const my = Math.round(activeMount.parkedPosition.y * TILE_PX - camOriginPxY + TILE_PX * 0.5);
+      if (mx >= -40 && my >= -40 && mx <= width + 40 && my <= height + 40) {
+        this.drawMountSprite(ctx, mx, my, activeMount, elapsedSeconds, true);
+      }
+    }
+
+    // 2c. Active Companion Pet sprite
+    if (activePet !== null) {
+      const px = Math.round(activePet.position.x * TILE_PX - camOriginPxX + TILE_PX * 0.5);
+      const py = Math.round(activePet.position.y * TILE_PX - camOriginPxY + TILE_PX * 0.5);
+      if (px >= -40 && py >= -40 && px <= width + 40 && py <= height + 40) {
+        this.drawCompanionPetSprite(ctx, px, py, activePet, elapsedSeconds);
+      }
+    }
+
+    // 3. Depth-sorted Visible Sight Ring NPCs + Cozy Explorer Avatar (mounted or on foot)
     const onScreenNpcs: Array<{
       readonly npc: RenderableNpcSnapshot;
       readonly sx: number;
@@ -404,21 +474,26 @@ export class WorldChunkRenderer {
     let playerDrawn = false;
 
     const drawPlayerAvatar = (): void => {
-      // Drop shadow
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
-      ctx.fillRect(playerScreenX - 7, playerScreenY + 5, 14, 5);
+      const riderOffsetY = isMounted && activeMount !== null ? -7 : 0;
+      if (isMounted && activeMount !== null) {
+        this.drawMountSprite(ctx, playerScreenX, playerScreenY + 2, activeMount, elapsedSeconds, false);
+      } else {
+        // Foot drop shadow
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+        ctx.fillRect(playerScreenX - 7, playerScreenY + 5, 14, 5);
+      }
       // Cloak / body
       ctx.fillStyle = '#2563eb';
-      ctx.fillRect(playerScreenX - 6, playerScreenY - 3, 12, 10);
+      ctx.fillRect(playerScreenX - 6, playerScreenY - 3 + riderOffsetY, 12, 10);
       // Scarf
       ctx.fillStyle = '#f59e0b';
-      ctx.fillRect(playerScreenX - 6, playerScreenY - 4, 12, 3);
+      ctx.fillRect(playerScreenX - 6, playerScreenY - 4 + riderOffsetY, 12, 3);
       // Head
       ctx.fillStyle = '#fde2c4';
-      ctx.fillRect(playerScreenX - 5, playerScreenY - 11, 10, 7);
+      ctx.fillRect(playerScreenX - 5, playerScreenY - 11 + riderOffsetY, 10, 7);
       // Hat
       ctx.fillStyle = '#92400e';
-      ctx.fillRect(playerScreenX - 7, playerScreenY - 14, 14, 4);
+      ctx.fillRect(playerScreenX - 7, playerScreenY - 14 + riderOffsetY, 14, 4);
     };
 
     let selectedEntry: { readonly npc: RenderableNpcSnapshot; readonly sx: number; readonly sy: number } | null = null;
@@ -483,12 +558,13 @@ export class WorldChunkRenderer {
       ctx.fillText(badge, sx, sy + 4);
     }
 
-    // 5. Daylight Tint
+    // 5. Daylight Tint & Live Regional Weather Visuals
     const tint = getDaylightOverlay(clock.minuteOfDay);
     if (tint !== 'rgba(255, 255, 245, 0.0)') {
       ctx.fillStyle = tint;
       ctx.fillRect(0, 0, width, height);
     }
+    this.drawWeatherOverlay(ctx, width, height, weatherType, elapsedSeconds);
 
     // 6. Optional 3-Ring Chunk Streaming Overlay + Mini Chunk Radar
     if (showRingOverlay) {
@@ -524,6 +600,144 @@ export class WorldChunkRenderer {
     }
 
     ctx.restore();
+  }
+
+  private drawMountSprite(
+    ctx: CanvasRenderingContext2D,
+    sx: number,
+    sy: number,
+    mount: RidingMount,
+    elapsedSeconds: number,
+    showNameTag: boolean
+  ): void {
+    const spec = MOUNT_SPECS[mount.type];
+    const bob = Math.round(Math.sin(elapsedSeconds * 5) * 1);
+
+    // Shadow
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
+    ctx.fillRect(sx - 12, sy + 6, 24, 5);
+    // Magical aura for mythic/magical steeds
+    if (spec.isMagical) {
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
+      ctx.beginPath();
+      ctx.arc(sx, sy, 16, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Body
+    ctx.fillStyle = spec.spriteColorPrimary;
+    ctx.fillRect(sx - 11, sy - 4 + bob, 22, 10);
+    // Saddle / accent
+    ctx.fillStyle = spec.spriteColorAccent;
+    ctx.fillRect(sx - 5, sy - 5 + bob, 10, 4);
+    // Head / neck
+    ctx.fillStyle = spec.spriteColorPrimary;
+    ctx.fillRect(sx + 7, sy - 11 + bob, 7, 9);
+    // Legs
+    ctx.fillStyle = '#1e1b26';
+    ctx.fillRect(sx - 9, sy + 5, 3, 4);
+    ctx.fillRect(sx + 5, sy + 5, 3, 4);
+
+    if (showNameTag) {
+      ctx.font = 'bold 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'center';
+      const label = `${mount.name} (Mount)`;
+      const w = ctx.measureText(label).width + 8;
+      ctx.fillStyle = 'rgba(18, 14, 30, 0.82)';
+      ctx.fillRect(sx - w * 0.5, sy - 24, w, 13);
+      ctx.fillStyle = '#fde68a';
+      ctx.fillText(label, sx, sy - 14);
+    }
+  }
+
+  private drawCompanionPetSprite(
+    ctx: CanvasRenderingContext2D,
+    sx: number,
+    sy: number,
+    pet: CompanionPet,
+    elapsedSeconds: number
+  ): void {
+    const spec = PET_SPECS[pet.species];
+    const floatY = spec.isMagical ? Math.round(Math.sin(elapsedSeconds * 4.5) * 2.5) : 0;
+
+    if (spec.baseDungeonLightRadius > 0) {
+      ctx.fillStyle = 'rgba(125, 211, 252, 0.22)';
+      ctx.beginPath();
+      ctx.arc(sx, sy + floatY, 13, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+    ctx.fillRect(sx - 5, sy + 4, 10, 3);
+    ctx.fillStyle = spec.spriteColorPrimary;
+    ctx.fillRect(sx - 5, sy - 3 + floatY, 10, 7);
+    ctx.fillStyle = spec.spriteColorAccent;
+    ctx.fillRect(sx - 3, sy - 6 + floatY, 6, 4);
+  }
+
+  private drawWeatherOverlay(
+    ctx: CanvasRenderingContext2D,
+    width: number,
+    height: number,
+    weatherType: WeatherType,
+    elapsedSeconds: number
+  ): void {
+    if (weatherType === 'Sunny' || weatherType === 'Cloudy') {
+      if (weatherType === 'Cloudy') {
+        ctx.fillStyle = 'rgba(30, 41, 59, 0.08)';
+        ctx.fillRect(0, 0, width, height);
+      }
+      return;
+    }
+
+    if (weatherType === 'Heatwave') {
+      ctx.fillStyle = 'rgba(251, 146, 60, 0.10)';
+      ctx.fillRect(0, 0, width, height);
+      return;
+    }
+
+    if (weatherType === 'ArcaneMist') {
+      ctx.fillStyle = 'rgba(139, 92, 246, 0.11)';
+      ctx.fillRect(0, 0, width, height);
+      ctx.fillStyle = 'rgba(165, 243, 252, 0.45)';
+      for (let i = 0; i < 24; i += 1) {
+        const px = ((i * 197 + elapsedSeconds * 22) % (width + 40)) - 20;
+        const py = ((i * 131 + Math.sin(elapsedSeconds + i) * 18) % height + height) % height;
+        ctx.fillRect(Math.round(px), Math.round(py), 3, 3);
+      }
+      return;
+    }
+
+    if (weatherType === 'Rain' || weatherType === 'Storm') {
+      ctx.fillStyle =
+        weatherType === 'Storm' ? 'rgba(15, 23, 42, 0.24)' : 'rgba(30, 58, 138, 0.12)';
+      ctx.fillRect(0, 0, width, height);
+      ctx.strokeStyle =
+        weatherType === 'Storm' ? 'rgba(186, 230, 253, 0.55)' : 'rgba(147, 197, 253, 0.42)';
+      ctx.lineWidth = 1.25;
+      const drops = weatherType === 'Storm' ? 64 : 38;
+      ctx.beginPath();
+      for (let i = 0; i < drops; i += 1) {
+        const rx = ((i * 97 + elapsedSeconds * 160) % (width + 40)) - 20;
+        const ry = ((i * 73 + elapsedSeconds * 360) % (height + 40)) - 20;
+        ctx.moveTo(rx, ry);
+        ctx.lineTo(rx - 4, ry + 11);
+      }
+      ctx.stroke();
+      return;
+    }
+
+    // Snow & Blizzard
+    ctx.fillStyle =
+      weatherType === 'Blizzard' ? 'rgba(203, 213, 225, 0.22)' : 'rgba(226, 232, 240, 0.10)';
+    ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = 'rgba(248, 250, 252, 0.72)';
+    const flakes = weatherType === 'Blizzard' ? 70 : 36;
+    const windSpeed = weatherType === 'Blizzard' ? 110 : 28;
+    for (let i = 0; i < flakes; i += 1) {
+      const fx = ((i * 113 + elapsedSeconds * windSpeed) % (width + 20)) - 10;
+      const fy = ((i * 89 + elapsedSeconds * 75) % (height + 20)) - 10;
+      ctx.fillRect(Math.round(fx), Math.round(fy), 3, 3);
+    }
   }
 
   private drawMiniChunkRadar(

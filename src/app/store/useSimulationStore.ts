@@ -45,6 +45,9 @@ export interface SimulationStoreState {
   readonly pauseForTabHide: () => void;
   readonly pauseForDialogue: () => void;
   readonly resumeFromDialogue: () => void;
+  readonly pauseForModal: () => void;
+  readonly resumeFromModal: () => void;
+  readonly syncRegionalWeather: (todayDisplay: string, tomorrowDisplay: string) => void;
   readonly sleepToNextMorning: () => void;
   readonly restoreClockState: (state: ClockState) => void;
   readonly logWorldEvent: (message: string) => void;
@@ -73,6 +76,7 @@ export function getSimulationEngine(): SimulationEngine {
 
 let nextEntryId = 1;
 let shouldResumeAfterDialogue = false;
+let shouldResumeAfterModal = false;
 
 function appendEntry(
   list: readonly ChronicleEntry[],
@@ -84,26 +88,19 @@ function appendEntry(
 }
 
 export const useSimulationStore = create<SimulationStoreState>((set, get) => {
-  // Deterministic Overnight Weather & Forecast Pipeline
+  // Overnight Pass Counter (authoritative regional weather is driven by Phase 6 WeatherSystem)
   engine.registerOvernightSystem({
     id: 'meadow-weather-forecast',
-    priority: 10,
-    onOvernight: ({ transition, rng }) => {
-      const forecastPool = SEASONAL_WEATHER_POOL[transition.toSeason];
-      const nextTomorrow = rng.pick(forecastPool);
-      set((state) => {
-        const todayWeather = state.tomorrowWeather;
-        return {
-          weather: todayWeather,
-          tomorrowWeather: nextTomorrow,
-          overnightPassesRun: state.overnightPassesRun + 1,
-          chronicle: appendEntry(state.chronicle, {
-            timestamp: `Y${transition.toYear} ${transition.toSeason} D${transition.toDay}`,
-            kind: 'overnight',
-            message: `Overnight pass completed (${transition.reason}): weather is ${todayWeather}; tomorrow's forecast is ${nextTomorrow}.`,
-          }),
-        };
-      });
+    priority: 5,
+    onOvernight: ({ transition }) => {
+      set((state) => ({
+        overnightPassesRun: state.overnightPassesRun + 1,
+        chronicle: appendEntry(state.chronicle, {
+          timestamp: `Y${transition.toYear} ${transition.toSeason} D${transition.toDay}`,
+          kind: 'overnight',
+          message: `Overnight pass (${transition.reason}): advancing 28-day calendar to Day ${transition.toDay}/28, ${transition.toSeason} Year ${transition.toYear}.`,
+        }),
+      }));
     },
   });
 
@@ -145,8 +142,8 @@ export const useSimulationStore = create<SimulationStoreState>((set, get) => {
 
   engine.events.on('ON_CLOCK_STATUS_CHANGE', ({ status, reason }) => {
     const nextStatus: ClockStatus = status;
-    // Do not clutter chronicle on routine dialogue auto-pause/resume
-    if (reason === 'dialogue') {
+    // Do not clutter chronicle on routine dialogue or panel modal auto-pause/resume
+    if (reason === 'dialogue' || reason === 'modal') {
       set({
         clock: engine.clock.getSnapshot(),
         lastPauseReason: nextStatus === 'PAUSED' ? reason : null,
@@ -210,6 +207,7 @@ export const useSimulationStore = create<SimulationStoreState>((set, get) => {
     },
     togglePause: () => {
       shouldResumeAfterDialogue = false;
+      shouldResumeAfterModal = false;
       if (engine.clock.getStatus() === 'RUNNING') {
         engine.pause('user');
       } else {
@@ -236,6 +234,32 @@ export const useSimulationStore = create<SimulationStoreState>((set, get) => {
       } else {
         shouldResumeAfterDialogue = false;
       }
+    },
+    pauseForModal: () => {
+      if (engine.clock.getStatus() === 'RUNNING') {
+        shouldResumeAfterModal = true;
+        engine.pause('modal');
+      } else {
+        shouldResumeAfterModal = false;
+      }
+    },
+    resumeFromModal: () => {
+      if (shouldResumeAfterModal && engine.clock.getStatus() === 'PAUSED') {
+        shouldResumeAfterModal = false;
+        engine.resume('modal');
+      } else {
+        shouldResumeAfterModal = false;
+      }
+    },
+    syncRegionalWeather: (todayDisplay: string, tomorrowDisplay: string) => {
+      set((state) =>
+        state.weather === todayDisplay && state.tomorrowWeather === tomorrowDisplay
+          ? state
+          : {
+              weather: todayDisplay,
+              tomorrowWeather: tomorrowDisplay,
+            }
+      );
     },
     sleepToNextMorning: () => {
       engine.requestSleepTransition();

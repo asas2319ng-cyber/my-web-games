@@ -6,6 +6,8 @@ import {
 } from '@/data/schemas/npcPhase3Schema';
 import { EconomySaveDeltaSchema } from '@/data/schemas/economySchema';
 import { FamilySaveDeltaSchema } from '@/data/schemas/familySchema';
+import { EcosystemSaveDeltaSchema } from '@/data/schemas/ecosystemSchema';
+import { AnimalSaveDeltaSchema } from '@/data/schemas/animalSchema';
 import {
   BIOME_TYPES,
   CHUNK_SIZE,
@@ -164,6 +166,8 @@ export const WorldSavePayloadSchema = z.object({
   clockState: ClockStateSchema.optional(),
   economyDelta: EconomySaveDeltaSchema.optional(),
   familyDelta: FamilySaveDeltaSchema.optional(),
+  ecosystemDelta: EcosystemSaveDeltaSchema.optional(),
+  animalDelta: AnimalSaveDeltaSchema.optional(),
 });
 
 export const AnyWorldSavePayloadSchema = z.discriminatedUnion('schemaVersion', [

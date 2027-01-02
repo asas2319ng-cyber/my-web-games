@@ -49,8 +49,9 @@ export function SaveLoadModal() {
 
         <p className="mt-2 text-amber-100/85">
           Compact delta-only serialization stores only World Seed, Macro Metadata, modified Chunk
-          Deltas, Unlocked Waystones, Clock, Reputation, and changed <code>npcDeltas</code>{' '}
-          (memories, relationships &amp; anti-repeat dialogue history) — keeping saves tiny on iPad.
+          Deltas, Unlocked Waystones, Clock, Reputation, changed <code>npcDeltas</code>, Economy,
+          Dynasties, and Phase 6 Nature, Crops, Livestock, Companion Pets &amp; Mounts — keeping
+          saves compact on iPad.
         </p>
 
         <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">

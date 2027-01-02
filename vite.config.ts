@@ -30,6 +30,26 @@ export default defineConfig({
               test: /src\/data\/definitions\/dialogueBanks/,
               priority: 10,
             },
+            {
+              name: 'sim-economy',
+              test: /src\/simulation\/economy|src\/data\/definitions\/items/,
+              priority: 9,
+            },
+            {
+              name: 'sim-family',
+              test: /src\/simulation\/family/,
+              priority: 9,
+            },
+            {
+              name: 'sim-ecosystem',
+              test: /src\/simulation\/ecosystem/,
+              priority: 9,
+            },
+            {
+              name: 'sim-animals',
+              test: /src\/simulation\/animals/,
+              priority: 9,
+            },
           ],
         },
       },

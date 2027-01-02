@@ -13,3 +13,5 @@ export * from '@/simulation/navigation/HierarchicalPathfinder';
 export * from '@/simulation/lod/LodSimulationManager';
 export * from '@/simulation/economy';
 export * from '@/simulation/family';
+export * from '@/simulation/ecosystem';
+export * from '@/simulation/animals';

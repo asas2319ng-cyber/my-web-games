@@ -105,6 +105,15 @@ export class EconomySimulationManager {
     this.playerGold = Math.min(100_000_000, this.playerGold + clean);
   }
 
+  debitPlayerGold(amountGold: number): boolean {
+    const clean = Math.round(amountGold);
+    if (!Number.isFinite(clean) || clean < 0) return false;
+    if (clean === 0) return true;
+    if (this.playerGold < clean) return false;
+    this.playerGold -= clean;
+    return true;
+  }
+
   getPlayerSatchel(): readonly PlayerSatchelSlot[] {
     return this.playerSatchel;
   }
@@ -505,19 +514,23 @@ export class EconomySimulationManager {
     }
   }
 
-  private getSatchelItemCount(itemKey: string, quality: ItemQuality): number {
+  getSatchelItemCount(itemKey: string, quality: ItemQuality): number {
     return (
       this.playerSatchel.find((s) => s.itemKey === itemKey && s.quality === quality)?.quantity ?? 0
     );
   }
 
-  private removeFromPlayerSatchel(itemKey: string, quality: ItemQuality, quantity: number): void {
+  removeFromPlayerSatchel(itemKey: string, quality: ItemQuality, quantity: number): boolean {
+    const qty = Math.floor(quantity);
+    if (qty <= 0) return false;
     const idx = this.playerSatchel.findIndex((s) => s.itemKey === itemKey && s.quality === quality);
-    if (idx === -1) return;
+    if (idx === -1) return false;
     const slot = this.playerSatchel[idx]!;
-    slot.quantity -= quantity;
+    if (slot.quantity < qty) return false;
+    slot.quantity -= qty;
     if (slot.quantity <= 0) {
       this.playerSatchel.splice(idx, 1);
     }
+    return true;
   }
 }

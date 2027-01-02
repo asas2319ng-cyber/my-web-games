@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { NpcId, SeededRNG, SettlementId, WaystoneId } from '@/core';
+import { AnimalId, NpcId, RegionId, SeededRNG, SettlementId, WaystoneId } from '@/core';
 import { ItemQuality } from '@/data/definitions/items';
 import {
   NpcRelationshipEdge,
@@ -17,36 +17,64 @@ import {
   generateMacroWorld,
 } from '@/world';
 import {
+  ActivePetBonusSnapshot,
+  AnimalManager,
   BankAccountState,
   BusinessEntity,
   BusinessKind,
+  CROP_DEFINITIONS,
   CaravanDisruptionEvent,
   CaravanInstance,
+  CompanionPet,
   CompletedCaravanTrade,
+  CropHarvestResult,
+  CropId,
   DialogueTopicId,
   DialogueTurn,
   EconomyActionFeedback,
   EconomySimulationManager,
+  EcosystemManager,
   FamilyManager,
   FamilyMemberRecord,
   FamilyTreeSnapshot,
+  FarmPlotState,
+  LivestockActionFeedback,
+  LivestockEntity,
+  LivestockSpecies,
   LodPerformanceTelemetry,
   LodSimulationManager,
+  MountActionFeedback,
+  MountType,
   NpcRosterDescriptor,
   OtherNpcSocialContext,
+  OvernightAnimalsReport,
   OvernightConsignmentOrder,
   OvernightEconomySummary,
+  OvernightEcosystemReport,
   OvernightFamilyReport,
+  PendingLivestockYield,
+  PetActionFeedback,
+  PetCommand,
+  PetSpecies,
   PlayerCourtshipState,
   PlayerProposalResult,
   PlayerSatchelSlot,
+  RegionWeatherState,
+  RegionWildlifeState,
   RegionalEconomySummary,
+  RegionalResourceReserves,
   RenderableNpcSnapshot,
   ReputationSummarySnapshot,
+  RidingMount,
   SettlementMarket,
   SettlementRosterSummary,
   SettlementShopStatus,
   SettlementTreasury,
+  WEATHER_SPECS,
+  WeatherForecastSummary,
+  WeatherType,
+  WildTameEncounter,
+  WildlifeSpeciesId,
   WorldMapTravelerMarker,
 } from '@/simulation';
 import {
@@ -67,6 +95,7 @@ export type ActiveModalKind =
   | 'npc_profile'
   | 'dialogue'
   | 'economy'
+  | 'animals_mounts'
   | 'save_load';
 
 export type FacingDirection = 'up' | 'down' | 'left' | 'right';
@@ -174,6 +203,33 @@ let activeFamilyManager: FamilyManager = createFamilyManager(
   activeEconomyManager
 );
 
+let activeEcosystemManager: EcosystemManager = new EcosystemManager(
+  activeWorld,
+  useSimulationStore.getState().clock.season,
+  useSimulationStore.getState().clock.day
+);
+
+let activeAnimalManager: AnimalManager = new AnimalManager({
+  homeSettlementId: activeWorld.starterSettlementId,
+  spawnPosition: activeWorld.spawnPoint,
+  economy: activeEconomyManager,
+  seedStarters: true,
+});
+
+let lastOutdoorPosition: TileCoord = { ...activeWorld.spawnPoint };
+let playerMovedThisFrame = false;
+
+function syncSimulationWeatherForPos(pos: TileCoord): void {
+  const forecast = activeEcosystemManager.getForecastAt(pos);
+  if (forecast !== null) {
+    useSimulationStore
+      .getState()
+      .syncRegionalWeather(forecast.todaySpec.displayName, forecast.tomorrowSpec.displayName);
+  }
+}
+
+syncSimulationWeatherForPos(activeWorld.spawnPoint);
+
 const initialNearbyNpcs = activeLodManager.getNearbyNpcs(activeWorld.spawnPoint, 18);
 const initialSelectedNpcId: NpcId | null = initialNearbyNpcs[0]?.id ?? null;
 
@@ -214,7 +270,15 @@ export interface WorldExplorerState {
   readonly populationRevision: number;
   readonly economyRevision: number;
   readonly familyRevision: number;
+  readonly ecosystemRevision: number;
+  readonly animalsRevision: number;
   readonly playerGold: number;
+  readonly isMounted: boolean;
+  readonly isMountSprinting: boolean;
+  readonly mountStamina: number;
+  readonly mountMaxStamina: number;
+  readonly pendingYieldsCount: number;
+  readonly selectedSeedCropId: CropId;
   readonly deltaCount: number;
   readonly npcDeltaCount: number;
   readonly lastSaveInfo: SaveStatusInfo | null;
@@ -284,6 +348,79 @@ export interface WorldExplorerState {
   readonly getLastOvernightFamilyReport: () => OvernightFamilyReport | null;
   readonly beginCourtshipWithNpc: (npcId: NpcId) => PlayerProposalResult;
   readonly proposeMarriageToNpc: (npcId: NpcId, playerSurname?: string) => PlayerProposalResult;
+
+  // Phase 6 Nature, 28-Day Seasons, Livestock, Companion Pets & Riding Mounts
+  readonly getCurrentRegionForecast: () => WeatherForecastSummary | null;
+  readonly getCurrentWeatherType: () => WeatherType;
+  readonly getAllRegionWeather: () => readonly RegionWeatherState[];
+  readonly getAllFarmPlots: () => readonly FarmPlotState[];
+  readonly getAllRegionReserves: () => readonly RegionalResourceReserves[];
+  readonly getCurrentRegionWildlife: () => RegionWildlifeState | undefined;
+  readonly getAllRegionWildlife: () => readonly RegionWildlifeState[];
+  readonly getCurrentRegionTameEncounters: () => readonly WildTameEncounter[];
+  readonly getLastOvernightEcosystemReport: () => OvernightEcosystemReport | null;
+  readonly setSelectedSeedCropId: (cropId: CropId) => void;
+  readonly plantCropAtCurrentTile: (cropId?: CropId) => { readonly ok: boolean; readonly message: string };
+  readonly waterPlotAt: (x: number, y: number) => { readonly ok: boolean; readonly message: string };
+  readonly waterAllFarmPlots: () => { readonly ok: boolean; readonly message: string };
+  readonly harvestPlotAt: (x: number, y: number) => CropHarvestResult;
+
+  readonly getAllLivestock: () => readonly LivestockEntity[];
+  readonly getLivestockHayStock: () => number;
+  readonly getPendingLivestockYields: () => readonly PendingLivestockYield[];
+  readonly getLastOvernightAnimalsReport: () => OvernightAnimalsReport | null;
+  readonly buyLivestockHay: (units: number) => LivestockActionFeedback;
+  readonly buyLivestockAnimal: (species: LivestockSpecies, customName?: string) => LivestockActionFeedback;
+  readonly feedLivestockAnimal: (id: AnimalId) => LivestockActionFeedback;
+  readonly feedAllLivestockAnimals: () => LivestockActionFeedback;
+  readonly petLivestockAnimal: (id: AnimalId) => LivestockActionFeedback;
+  readonly toggleLivestockGrazing: (id: AnimalId) => LivestockActionFeedback;
+  readonly setAllLivestockGrazing: (grazingOutside: boolean) => LivestockActionFeedback;
+  readonly collectLivestockYield: (yieldId: string) => LivestockActionFeedback;
+  readonly collectAllLivestockYields: () => LivestockActionFeedback;
+
+  readonly getAllPets: () => readonly CompanionPet[];
+  readonly getActivePet: () => CompanionPet | null;
+  readonly getActivePetBonuses: () => ActivePetBonusSnapshot;
+  readonly getWildTamingProgress: (speciesId: WildlifeSpeciesId, kind: 'pet' | 'mount') => number;
+  readonly adoptPet: (species: PetSpecies, customName?: string) => PetActionFeedback;
+  readonly attemptTameWild: (
+    wildSpeciesId: WildlifeSpeciesId,
+    offeredItemKey: string,
+    kind: 'pet' | 'mount'
+  ) => { readonly ok: boolean; readonly message: string; readonly completed: boolean };
+  readonly renamePet: (id: AnimalId, newName: string) => PetActionFeedback;
+  readonly setPetCommand: (id: AnimalId, command: PetCommand) => PetActionFeedback;
+  readonly setActivePet: (id: AnimalId) => PetActionFeedback;
+  readonly feedPet: (id: AnimalId) => PetActionFeedback;
+  readonly petCompanion: (id: AnimalId) => PetActionFeedback;
+
+  readonly getAllMounts: () => readonly RidingMount[];
+  readonly getActiveMount: () => RidingMount | null;
+  readonly getEffectiveMoveSpeedMultiplier: (isSprinting: boolean) => number;
+  readonly setMountSprinting: (sprinting: boolean) => void;
+  readonly toggleMountActive: () => MountActionFeedback;
+  readonly whistleSummonMount: () => MountActionFeedback;
+  readonly setActiveMount: (id: AnimalId) => MountActionFeedback;
+  readonly buyMount: (type: MountType, customName?: string) => MountActionFeedback;
+  readonly rentDailyMount: (type: MountType) => MountActionFeedback;
+  readonly sellMount: (id: AnimalId) => MountActionFeedback;
+  readonly boardMountAtStable: (id: AnimalId) => MountActionFeedback;
+  readonly retrieveMountFromStable: (id: AnimalId) => MountActionFeedback;
+  readonly feedMountForBond: (id: AnimalId) => MountActionFeedback;
+  readonly packItemToSaddlebag: (
+    mountId: AnimalId,
+    itemKey: string,
+    quality: ItemQuality,
+    quantity: number
+  ) => MountActionFeedback;
+  readonly unpackItemFromSaddlebag: (
+    mountId: AnimalId,
+    itemKey: string,
+    quality: ItemQuality,
+    quantity: number
+  ) => MountActionFeedback;
+  readonly getCurrentRegionId: () => RegionId;
 }
 
 function findNearestSettlement(world: MacroWorld, pos: TileCoord): {
@@ -361,10 +498,99 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
   });
 
   simEngine.registerTickSystem({
+    id: 'animals-realtime-tick',
+    priority: 25,
+    onTick: ({ deltaRealSeconds }) => {
+      const state = get();
+      activeAnimalManager.pets.tickFollowerPosition(deltaRealSeconds, state.playerPosition);
+
+      const forecast = activeEcosystemManager.getForecastAt(state.playerPosition);
+      const staminaSnap = activeAnimalManager.mounts.tickMountStamina({
+        deltaRealSeconds,
+        isMoving: playerMovedThisFrame,
+        isSprinting: state.isMountSprinting,
+        weather: forecast?.today,
+      });
+      playerMovedThisFrame = false;
+
+      if (
+        Math.abs(staminaSnap.mountStamina - state.mountStamina) >= 0.8 ||
+        staminaSnap.maxStamina !== state.mountMaxStamina
+      ) {
+        set({
+          mountStamina: staminaSnap.mountStamina,
+          mountMaxStamina: staminaSnap.maxStamina,
+        });
+      }
+    },
+  });
+
+  simEngine.registerTickSystem({
     id: 'economy-caravan-tick',
     priority: 30,
     onTick: ({ deltaRealSeconds, clock, rng }) => {
       activeEconomyManager.tick(deltaRealSeconds, clock, rng);
+    },
+  });
+
+  simEngine.registerOvernightSystem({
+    id: 'ecosystem-and-animals-overnight',
+    priority: 10,
+    onOvernight: ({ transition, rng }) => {
+      const currentPos = get().playerPosition;
+      const homeRegionId = activeEcosystemManager.getRegionAt(activeWorld.spawnPoint);
+      const yesterdayHomeWeather =
+        activeEcosystemManager.weather.getRegionWeather(homeRegionId)?.today ?? 'Sunny';
+
+      const ecoReport = activeEcosystemManager.onOvernightPass(
+        transition,
+        rng.fork(`p6-eco:${transition.totalDaysElapsed}`)
+      );
+
+      const animalReport = activeAnimalManager.onOvernightPass({
+        transition,
+        yesterdayHomeWeather,
+        rng: rng.fork(`p6-animals:${transition.totalDaysElapsed}`),
+      });
+
+      syncSimulationWeatherForPos(currentPos);
+
+      const forecast = activeEcosystemManager.getForecastAt(currentPos);
+      const weatherLine =
+        forecast !== null
+          ? `${forecast.todaySpec.shortLabel} (Tomorrow: ${forecast.tomorrowSpec.shortLabel})`
+          : 'Clear';
+      const cropBits: string[] = [];
+      if (ecoReport.flora.plotsGrown > 0) cropBits.push(`${ecoReport.flora.plotsGrown} crops grew`);
+      if (ecoReport.flora.plotsBecameReady > 0) {
+        cropBits.push(`${ecoReport.flora.plotsBecameReady} ready to harvest`);
+      }
+      if (ecoReport.flora.plotsWithered > 0) {
+        cropBits.push(`${ecoReport.flora.plotsWithered} out-of-season withered`);
+      }
+      if (ecoReport.flora.plotsAutoWatered > 0) {
+        cropBits.push(`${ecoReport.flora.plotsAutoWatered} rain-watered`);
+      }
+      const yieldText =
+        animalReport.livestock.yieldsProducedCount > 0
+          ? ` · Barn yielded ${animalReport.livestock.totalUnitsProduced} produce units`
+          : '';
+
+      useSimulationStore
+        .getState()
+        .logWorldEvent(
+          `Overnight Nature & Barn: Weather ${weatherLine}${cropBits.length > 0 ? ` · ${cropBits.join(', ')}` : ''}${yieldText} · Wildlife balanced (${ecoReport.wildlife.totalHerbivores} herbivores, ${ecoReport.wildlife.totalPredators} predators).`
+        );
+
+      const activeMount = activeAnimalManager.mounts.getActiveMount();
+      set((state) => ({
+        ecosystemRevision: state.ecosystemRevision + 1,
+        animalsRevision: state.animalsRevision + 1,
+        isMounted: activeAnimalManager.mounts.getIsMounted(),
+        mountStamina: activeMount?.stamina ?? 0,
+        mountMaxStamina: activeMount?.maxStamina ?? 100,
+        pendingYieldsCount: activeAnimalManager.livestock.getPendingYields().length,
+      }));
     },
   });
 
@@ -453,6 +679,8 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
     },
   });
 
+  const starterMount = activeAnimalManager.mounts.getActiveMount();
+
   return {
     world: activeWorld,
     playerPosition: { ...activeWorld.spawnPoint },
@@ -472,7 +700,15 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
     populationRevision: 0,
     economyRevision: 0,
     familyRevision: 0,
+    ecosystemRevision: 0,
+    animalsRevision: 0,
     playerGold: activeEconomyManager.getPlayerGold(),
+    isMounted: activeAnimalManager.mounts.getIsMounted(),
+    isMountSprinting: false,
+    mountStamina: starterMount?.stamina ?? 100,
+    mountMaxStamina: starterMount?.maxStamina ?? 100,
+    pendingYieldsCount: activeAnimalManager.livestock.getPendingYields().length,
+    selectedSeedCropId: 'wheat',
     deltaCount: 0,
     npcDeltaCount: 0,
     lastSaveInfo: null,
@@ -482,7 +718,14 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       const prev = get().activeModal;
       if (prev === 'dialogue') {
         useSimulationStore.getState().resumeFromDialogue();
+      } else if (prev === 'animals_mounts' && modal !== 'animals_mounts') {
+        useSimulationStore.getState().resumeFromModal();
       }
+
+      if (modal === 'animals_mounts' && prev !== 'animals_mounts') {
+        useSimulationStore.getState().pauseForModal();
+      }
+
       set({
         activeModal: modal,
         dialogueSession: null,
@@ -493,6 +736,8 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       const prev = get().activeModal;
       if (prev === 'dialogue') {
         useSimulationStore.getState().resumeFromDialogue();
+      } else if (prev === 'animals_mounts') {
+        useSimulationStore.getState().resumeFromModal();
       }
       set({
         activeModal: 'none',
@@ -551,6 +796,8 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       const prev = get().activeModal;
       if (prev === 'dialogue') {
         useSimulationStore.getState().resumeFromDialogue();
+      } else if (prev === 'animals_mounts') {
+        useSimulationStore.getState().resumeFromModal();
       }
       set({
         selectedNpcId: id,
@@ -560,6 +807,10 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
     },
 
     openDialogueWithNpc: (id) => {
+      const prev = get().activeModal;
+      if (prev === 'animals_mounts') {
+        useSimulationStore.getState().resumeFromModal();
+      }
       const sim = useSimulationStore.getState();
       sim.pauseForDialogue();
       dialogueTurnCounter += 1;
@@ -726,6 +977,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
     movePlayer: (dx, dy) => {
       const state = get();
       if (dx === 0 && dy === 0) return;
+      playerMovedThisFrame = true;
 
       const facing: FacingDirection =
         Math.abs(dx) >= Math.abs(dy)
@@ -763,6 +1015,25 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       }
 
       const nextPos = { x: finalX, y: finalY };
+      const landedTile = activeStreamManager.getTileAt(finalX, finalY);
+      const isIndoorOrDungeon =
+        landedTile !== undefined &&
+        (landedTile.feature === 'building_door' || landedTile.feature === 'dungeon_entrance');
+
+      let autoDismountBanner: string | null = null;
+      if (isIndoorOrDungeon) {
+        const dismounted = activeAnimalManager.mounts.enforceIndoorOrDungeonSafety(
+          true,
+          lastOutdoorPosition
+        );
+        if (dismounted) {
+          autoDismountBanner = 'Mount safely parked outside building/dungeon entrance.';
+        }
+      } else {
+        lastOutdoorPosition = { ...nextPos };
+        activeAnimalManager.mounts.syncMountedPosition(nextPos);
+      }
+
       const nextMetrics = activeStreamManager.update(
         {
           centerX: finalX,
@@ -773,11 +1044,12 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       );
 
       activeLodManager.syncWithStreaming(nextMetrics, nextPos);
+      syncSimulationWeatherForPos(nextPos);
 
       const newlyUnlocked: readonly WaystoneNode[] =
         activeWaystoneSystem.checkProximityUnlock(finalX, finalY);
 
-      let nextBanner = state.statusBanner;
+      let nextBanner = autoDismountBanner ?? state.statusBanner;
       if (newlyUnlocked.length > 0) {
         const names = newlyUnlocked.map((w) => w.name).join(', ');
         nextBanner = `Attuned Arcane Waystone: ${names}!`;
@@ -789,6 +1061,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       set({
         playerPosition: nextPos,
         facing,
+        isMounted: activeAnimalManager.mounts.getIsMounted(),
         streamingMetrics: nextMetrics,
         lodTelemetry: activeLodManager.getPerformanceTelemetry(),
         nearbyNpcs: activeLodManager.getNearbyNpcs(nextPos, 18),
@@ -802,9 +1075,59 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
 
     tillCurrentTile: () => {
       const state = get();
-      const currentDay = useSimulationStore.getState().clock.totalDaysElapsed;
+      const clock = useSimulationStore.getState().clock;
+      const currentDay = clock.totalDaysElapsed;
       const tx = Math.floor(state.playerPosition.x);
       const ty = Math.floor(state.playerPosition.y);
+      const regionId = activeEcosystemManager.getRegionAt(state.playerPosition);
+      const weather = activeEcosystemManager.weather.getRegionWeather(regionId)?.today ?? 'Sunny';
+      const existingPlot = activeEcosystemManager.flora.getPlot(tx, ty);
+
+      // 1. Harvest ready crop straight into Player Satchel
+      if (existingPlot !== undefined && existingPlot.readyToHarvest) {
+        const harvestRng = new SeededRNG(`${activeWorld.seed}::harvest::${tx},${ty}::d${currentDay}`);
+        const res = activeEcosystemManager.flora.harvestPlot(tx, ty, harvestRng);
+        if (res.ok && res.itemKey !== undefined && res.quality !== undefined && res.quantity !== undefined) {
+          activeEconomyManager.addToPlayerSatchel(res.itemKey, res.quality, res.quantity);
+          useSimulationStore.getState().logWorldEvent(res.message);
+          set((s) => ({
+            ecosystemRevision: s.ecosystemRevision + 1,
+            economyRevision: s.economyRevision + 1,
+            statusBanner: res.message,
+          }));
+          return;
+        }
+      }
+
+      // 2. Clear withered stalks
+      if (existingPlot !== undefined && existingPlot.withered) {
+        activeEcosystemManager.flora.clearWitheredPlot(tx, ty);
+        set((s) => ({
+          ecosystemRevision: s.ecosystemRevision + 1,
+          statusBanner: `Cleared withered stalks at (${tx}, ${ty}).`,
+        }));
+        return;
+      }
+
+      // 3. Water an existing unwatered crop
+      if (existingPlot !== undefined && existingPlot.cropId !== null && !existingPlot.watered) {
+        const wRes = activeEcosystemManager.flora.waterPlot(tx, ty);
+        set((s) => ({
+          ecosystemRevision: s.ecosystemRevision + 1,
+          statusBanner: `${wRes.message} Sleep overnight for +1 growth stage.`,
+        }));
+        return;
+      }
+
+      // 4. Till & plant seasonal crop + record ChunkDelta
+      const chosenCrop = state.selectedSeedCropId;
+      const chosenDef = CROP_DEFINITIONS[chosenCrop];
+      const fallbackCrop: CropId =
+        chosenDef.isMagical || chosenDef.validSeasons.includes(clock.season)
+          ? chosenCrop
+          : clock.season === 'Winter'
+            ? 'frostbloom'
+            : 'wheat';
 
       const delta = activeStreamManager.applyTileDelta(
         tx,
@@ -818,6 +1141,16 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
         currentDay
       );
 
+      const plantRes = activeEcosystemManager.flora.plantCrop({
+        x: tx,
+        y: ty,
+        regionId,
+        cropId: fallbackCrop,
+        season: clock.season,
+        currentDay,
+        weather,
+      });
+
       for (const listener of invalidationListeners) {
         listener(delta.chunkKey);
       }
@@ -825,13 +1158,16 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       const totalDeltas = Object.keys(activeStreamManager.exportChunkDeltas()).length;
       useSimulationStore
         .getState()
-        .logWorldEvent(`Recorded ChunkDelta at (${tx}, ${ty}) in chunk [${delta.chunkKey}].`);
+        .logWorldEvent(
+          `${plantRes.message} (ChunkDelta [${delta.chunkKey}] · ${WEATHER_SPECS[weather].autoWatersCrops ? 'Rain auto-watered' : 'Tap again to water'}).`
+        );
 
-      set({
+      set((s) => ({
         deltaCount: totalDeltas,
+        ecosystemRevision: s.ecosystemRevision + 1,
         streamingMetrics: activeStreamManager.getStreamingMetrics(),
-        statusBanner: `Tilled soil & planted sprout at (${tx}, ${ty}).`,
-      });
+        statusBanner: `${plantRes.message}${plantRes.plot?.watered ? '' : ' Tap again to water!'}`,
+      }));
     },
 
     teleportToWaystone: (targetId) => {
@@ -853,7 +1189,10 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       }
 
       const destPos = { ...result.destination };
+      lastOutdoorPosition = { ...destPos };
+      activeAnimalManager.mounts.syncMountedPosition(destPos);
       activeLodManager.syncWithStreaming(result.streamingMetrics, destPos, true);
+      syncSimulationWeatherForPos(destPos);
       const refreshedNearby = activeLodManager.getNearbyNpcs(destPos, 18);
 
       const targetName = result.target?.name ?? targetId;
@@ -883,6 +1222,8 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       const clockState = getSimulationEngine().clock.getState();
       const economyDelta = activeEconomyManager.exportEconomyDelta();
       const familyDelta = activeFamilyManager.exportFamilyDelta();
+      const ecosystemDelta = activeEcosystemManager.exportEcosystemDelta();
+      const animalDelta = activeAnimalManager.exportAnimalDelta();
 
       const payload = serializeWorldState({
         slotId: DEFAULT_SAVE_SLOT,
@@ -895,6 +1236,8 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
         clockState,
         economyDelta,
         familyDelta,
+        ecosystemDelta,
+        animalDelta,
       });
 
       const res = await saveWorldToIndexedDB(payload);
@@ -904,7 +1247,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       useSimulationStore
         .getState()
         .logWorldEvent(
-          `Saved World Schema v${WORLD_SAVE_SCHEMA_VERSION} to IndexedDB (${kb} KB · ${payload.unlockedWaystoneIds.length} Waystones · ${deltaCount} Chunk Deltas · ${npcDeltaCount} NPC Deltas · Economy & Families synced).`
+          `Saved World Schema v${WORLD_SAVE_SCHEMA_VERSION} to IndexedDB (${kb} KB · ${payload.unlockedWaystoneIds.length} Waystones · ${deltaCount} Chunk Deltas · ${npcDeltaCount} NPC Deltas · Nature, Livestock, Pets & Mounts synced).`
         );
 
       set({
@@ -917,7 +1260,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
           deltaCount,
           npcDeltaCount,
         },
-        statusBanner: `Saved Schema v2 to IndexedDB (${kb} KB · ${npcDeltaCount} NPC deltas).`,
+        statusBanner: `Saved Schema v2 to IndexedDB (${kb} KB · Nature & Animals saved).`,
       });
     },
 
@@ -969,17 +1312,34 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       );
       activeFamilyManager.applyFamilyDelta(loaded.familyDelta);
 
+      const loadedSeason = loaded.clockState?.season ?? 'Spring';
+      const loadedDay = loaded.clockState?.day ?? 1;
+      activeEcosystemManager = new EcosystemManager(activeWorld, loadedSeason, loadedDay);
+      activeEcosystemManager.applyEcosystemDelta(loaded.ecosystemDelta);
+
+      activeAnimalManager = new AnimalManager({
+        homeSettlementId: activeWorld.starterSettlementId,
+        spawnPosition: loaded.playerPosition,
+        economy: activeEconomyManager,
+        seedStarters: loaded.animalDelta === undefined,
+      });
+      activeAnimalManager.applyAnimalDelta(loaded.animalDelta);
+
+      lastOutdoorPosition = { ...loaded.playerPosition };
       activeLodManager.syncWithStreaming(metrics, loaded.playerPosition, true);
       const refreshedNearby = activeLodManager.getNearbyNpcs(loaded.playerPosition, 18);
 
       if (loaded.clockState !== undefined) {
         useSimulationStore.getState().restoreClockState(loaded.clockState);
       }
+      syncSimulationWeatherForPos(loaded.playerPosition);
+
+      const restoredMount = activeAnimalManager.mounts.getActiveMount();
 
       useSimulationStore
         .getState()
         .logWorldEvent(
-          `Restored Schema v${loaded.schemaVersion} world "${loaded.metadata.seed}" (${loaded.unlockedWaystoneIds.length} Waystones, ${Object.keys(loaded.chunkDeltas).length} Chunk Deltas, ${restoredNpcs} NPC Deltas, Economy & Dynasties restored).`
+          `Restored Schema v${loaded.schemaVersion} world "${loaded.metadata.seed}" (${loaded.unlockedWaystoneIds.length} Waystones, ${Object.keys(loaded.chunkDeltas).length} Chunk Deltas, ${restoredNpcs} NPC Deltas, Nature & Animals restored).`
         );
 
       set({
@@ -993,10 +1353,16 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
         deltaCount: Object.keys(loaded.chunkDeltas).length,
         npcDeltaCount: restoredNpcs,
         playerGold: activeEconomyManager.getPlayerGold(),
+        isMounted: activeAnimalManager.mounts.getIsMounted(),
+        mountStamina: restoredMount?.stamina ?? 0,
+        mountMaxStamina: restoredMount?.maxStamina ?? 100,
+        pendingYieldsCount: activeAnimalManager.livestock.getPendingYields().length,
         populationRevision: get().populationRevision + 1,
         economyRevision: get().economyRevision + 1,
         familyRevision: get().familyRevision + 1,
-        statusBanner: `Restored Schema v2 save (${restoredNpcs} NPC minds, Economy & Dynasties restored).`,
+        ecosystemRevision: get().ecosystemRevision + 1,
+        animalsRevision: get().animalsRevision + 1,
+        statusBanner: `Restored Schema v2 save (${restoredNpcs} NPC minds, Nature, Livestock, Pets & Mounts restored).`,
       });
     },
 
@@ -1263,6 +1629,525 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
           familyRevision: state.familyRevision + 1,
           populationRevision: state.populationRevision + 1,
           statusBanner: res.reason,
+        }));
+      }
+      return res;
+    },
+
+    // === Phase 6 Nature, 28-Day Seasons, Livestock, Companion Pets & Riding Mounts ===
+    getCurrentRegionId: () => activeEcosystemManager.getRegionAt(get().playerPosition),
+
+    getCurrentRegionForecast: () => activeEcosystemManager.getForecastAt(get().playerPosition),
+
+    getCurrentWeatherType: () =>
+      activeEcosystemManager.getForecastAt(get().playerPosition)?.today ?? 'Sunny',
+
+    getAllRegionWeather: () => activeEcosystemManager.weather.getAllRegionWeather(),
+
+    getAllFarmPlots: () => activeEcosystemManager.flora.getAllPlots(),
+
+    getAllRegionReserves: () => activeEcosystemManager.flora.getAllRegionReserves(),
+
+    getCurrentRegionWildlife: () => {
+      const regId = activeEcosystemManager.getRegionAt(get().playerPosition);
+      return activeEcosystemManager.wildlife.getRegionWildlife(regId);
+    },
+
+    getAllRegionWildlife: () => activeEcosystemManager.wildlife.getAllRegionWildlife(),
+
+    getCurrentRegionTameEncounters: () => {
+      const regId = activeEcosystemManager.getRegionAt(get().playerPosition);
+      return activeEcosystemManager.wildlife.getTameableEncountersInRegion(regId);
+    },
+
+    getLastOvernightEcosystemReport: () => activeEcosystemManager.getLastOvernightReport(),
+
+    setSelectedSeedCropId: (cropId) => set({ selectedSeedCropId: cropId }),
+
+    plantCropAtCurrentTile: (cropId) => {
+      const state = get();
+      const clock = useSimulationStore.getState().clock;
+      const tx = Math.floor(state.playerPosition.x);
+      const ty = Math.floor(state.playerPosition.y);
+      const regionId = activeEcosystemManager.getRegionAt(state.playerPosition);
+      const weather = activeEcosystemManager.weather.getRegionWeather(regionId)?.today ?? 'Sunny';
+      const targetCrop = cropId ?? state.selectedSeedCropId;
+
+      const res = activeEcosystemManager.flora.plantCrop({
+        x: tx,
+        y: ty,
+        regionId,
+        cropId: targetCrop,
+        season: clock.season,
+        currentDay: clock.totalDaysElapsed,
+        weather,
+      });
+
+      if (res.ok) {
+        const delta = activeStreamManager.applyTileDelta(
+          tx,
+          ty,
+          { terrain: 'tilled_soil', walkable: true, farmable: true, feature: 'crop_sprout' },
+          clock.totalDaysElapsed
+        );
+        for (const listener of invalidationListeners) {
+          listener(delta.chunkKey);
+        }
+        set((s) => ({
+          deltaCount: Object.keys(activeStreamManager.exportChunkDeltas()).length,
+          ecosystemRevision: s.ecosystemRevision + 1,
+          statusBanner: res.message,
+        }));
+      }
+      return { ok: res.ok, message: res.message };
+    },
+
+    waterPlotAt: (x, y) => {
+      const res = activeEcosystemManager.flora.waterPlot(x, y);
+      if (res.ok) {
+        set((s) => ({ ecosystemRevision: s.ecosystemRevision + 1 }));
+      }
+      return res;
+    },
+
+    waterAllFarmPlots: () => {
+      const count = activeEcosystemManager.flora.waterAllPlots();
+      const message =
+        count > 0
+          ? `Watered ${count} farm plot${count === 1 ? '' : 's'} — ready to grow overnight!`
+          : 'All tilled farm plots are already watered.';
+      if (count > 0) {
+        set((s) => ({ ecosystemRevision: s.ecosystemRevision + 1, statusBanner: message }));
+      }
+      return { ok: count > 0, message };
+    },
+
+    harvestPlotAt: (x, y) => {
+      const day = useSimulationStore.getState().clock.totalDaysElapsed;
+      const rng = new SeededRNG(`${activeWorld.seed}::harvest::${x},${y}::d${day}`);
+      const res = activeEcosystemManager.flora.harvestPlot(x, y, rng);
+      if (res.ok && res.itemKey !== undefined && res.quality !== undefined && res.quantity !== undefined) {
+        activeEconomyManager.addToPlayerSatchel(res.itemKey, res.quality, res.quantity);
+        useSimulationStore.getState().logWorldEvent(res.message);
+        set((s) => ({
+          ecosystemRevision: s.ecosystemRevision + 1,
+          economyRevision: s.economyRevision + 1,
+          statusBanner: res.message,
+        }));
+      }
+      return res;
+    },
+
+    getAllLivestock: () => activeAnimalManager.livestock.getAllLivestock(),
+
+    getLivestockHayStock: () => activeAnimalManager.livestock.getHayStock(),
+
+    getPendingLivestockYields: () => activeAnimalManager.livestock.getPendingYields(),
+
+    getLastOvernightAnimalsReport: () => activeAnimalManager.getLastOvernightReport(),
+
+    buyLivestockHay: (units) => {
+      const res = activeAnimalManager.buyHay(units);
+      if (res.ok) {
+        set((s) => ({
+          playerGold: activeEconomyManager.getPlayerGold(),
+          animalsRevision: s.animalsRevision + 1,
+          economyRevision: s.economyRevision + 1,
+        }));
+      }
+      return res;
+    },
+
+    buyLivestockAnimal: (species, customName) => {
+      const state = get();
+      const nearest = findNearestSettlement(state.world, state.playerPosition);
+      const day = useSimulationStore.getState().clock.totalDaysElapsed;
+      const res = activeAnimalManager.buyLivestock({
+        species,
+        name: customName,
+        settlementId: nearest.id,
+        currentDay: day,
+      });
+      if (res.ok) {
+        useSimulationStore.getState().logWorldEvent(res.message);
+        set((s) => ({
+          playerGold: activeEconomyManager.getPlayerGold(),
+          animalsRevision: s.animalsRevision + 1,
+          economyRevision: s.economyRevision + 1,
+        }));
+      }
+      return res;
+    },
+
+    feedLivestockAnimal: (id) => {
+      const res = activeAnimalManager.livestock.feedAnimal(id);
+      if (res.ok) {
+        set((s) => ({ animalsRevision: s.animalsRevision + 1 }));
+      }
+      return res;
+    },
+
+    feedAllLivestockAnimals: () => {
+      const res = activeAnimalManager.livestock.feedAllAnimals();
+      if (res.ok) {
+        set((s) => ({ animalsRevision: s.animalsRevision + 1 }));
+      }
+      return res;
+    },
+
+    petLivestockAnimal: (id) => {
+      const res = activeAnimalManager.livestock.petOrBrushAnimal(id);
+      if (res.ok) {
+        set((s) => ({ animalsRevision: s.animalsRevision + 1 }));
+      }
+      return res;
+    },
+
+    toggleLivestockGrazing: (id) => {
+      const animal = activeAnimalManager.livestock.getLivestockById(id);
+      if (animal === undefined) return { ok: false, message: 'Livestock not found.' };
+      const weather = get().getCurrentWeatherType();
+      const season = useSimulationStore.getState().clock.season;
+      const res = activeAnimalManager.livestock.setOutdoorGrazing(
+        id,
+        !animal.grazingOutside,
+        weather,
+        season
+      );
+      if (res.ok) {
+        set((s) => ({ animalsRevision: s.animalsRevision + 1 }));
+      }
+      return res;
+    },
+
+    setAllLivestockGrazing: (grazingOutside) => {
+      const res = activeAnimalManager.livestock.setAllOutdoorGrazing(grazingOutside);
+      set((s) => ({ animalsRevision: s.animalsRevision + 1 }));
+      return res;
+    },
+
+    collectLivestockYield: (yieldId) => {
+      const res = activeAnimalManager.collectSingleLivestockYieldToSatchel(yieldId);
+      if (res.ok) {
+        useSimulationStore.getState().logWorldEvent(res.message);
+        set((s) => ({
+          animalsRevision: s.animalsRevision + 1,
+          economyRevision: s.economyRevision + 1,
+          pendingYieldsCount: activeAnimalManager.livestock.getPendingYields().length,
+        }));
+      }
+      return res;
+    },
+
+    collectAllLivestockYields: () => {
+      const res = activeAnimalManager.collectAllLivestockYieldsToSatchel();
+      if (res.ok) {
+        useSimulationStore.getState().logWorldEvent(res.message);
+        set((s) => ({
+          animalsRevision: s.animalsRevision + 1,
+          economyRevision: s.economyRevision + 1,
+          pendingYieldsCount: activeAnimalManager.livestock.getPendingYields().length,
+          statusBanner: res.message,
+        }));
+      }
+      return res;
+    },
+
+    getAllPets: () => activeAnimalManager.pets.getAllPets(),
+
+    getActivePet: () => activeAnimalManager.pets.getActivePet(),
+
+    getActivePetBonuses: () => activeAnimalManager.pets.getActivePetBonuses(),
+
+    getWildTamingProgress: (speciesId, kind) =>
+      kind === 'pet'
+        ? activeAnimalManager.pets.getTamingProgress(speciesId)
+        : activeAnimalManager.mounts.getWildMountTamingProgress(speciesId),
+
+    adoptPet: (species, customName) => {
+      const state = get();
+      const day = useSimulationStore.getState().clock.totalDaysElapsed;
+      const res = activeAnimalManager.adoptCompanionPet({
+        species,
+        name: customName,
+        spawnPos: state.playerPosition,
+        currentDay: day,
+      });
+      if (res.ok) {
+        useSimulationStore.getState().logWorldEvent(res.message);
+        set((s) => ({
+          playerGold: activeEconomyManager.getPlayerGold(),
+          animalsRevision: s.animalsRevision + 1,
+          economyRevision: s.economyRevision + 1,
+        }));
+      }
+      return res;
+    },
+
+    attemptTameWild: (wildSpeciesId, offeredItemKey, kind) => {
+      const state = get();
+      const clock = useSimulationStore.getState().clock;
+      const regId = activeEcosystemManager.getRegionAt(state.playerPosition);
+      const rng = new SeededRNG(
+        `${activeWorld.seed}::tame::${wildSpeciesId}::d${clock.totalDaysElapsed}::r${state.animalsRevision}`
+      );
+      const res = activeAnimalManager.tameWildCreatureWithFood({
+        wildSpeciesId,
+        offeredItemKey,
+        spawnPos: state.playerPosition,
+        currentDay: clock.totalDaysElapsed,
+        rng,
+        kind,
+        consumeFromSatchel: false,
+      });
+      if (res.ok) {
+        if (res.completed) {
+          activeEcosystemManager.wildlife.recordCreatureTamed(regId, wildSpeciesId);
+          useSimulationStore.getState().logWorldEvent(res.message);
+        }
+        set((s) => ({
+          animalsRevision: s.animalsRevision + 1,
+          ecosystemRevision: s.ecosystemRevision + 1,
+        }));
+      }
+      return res;
+    },
+
+    renamePet: (id, newName) => {
+      const res = activeAnimalManager.pets.renamePet(id, newName);
+      if (res.ok) set((s) => ({ animalsRevision: s.animalsRevision + 1 }));
+      return res;
+    },
+
+    setPetCommand: (id, command) => {
+      const res = activeAnimalManager.pets.setPetCommand(id, command);
+      if (res.ok) set((s) => ({ animalsRevision: s.animalsRevision + 1 }));
+      return res;
+    },
+
+    setActivePet: (id) => {
+      const res = activeAnimalManager.pets.setActivePet(id);
+      if (res.ok) set((s) => ({ animalsRevision: s.animalsRevision + 1 }));
+      return res;
+    },
+
+    feedPet: (id) => {
+      const res = activeAnimalManager.pets.feedPet(id, true);
+      if (res.ok) set((s) => ({ animalsRevision: s.animalsRevision + 1 }));
+      return res;
+    },
+
+    petCompanion: (id) => {
+      const res = activeAnimalManager.pets.petCompanion(id);
+      if (res.ok) set((s) => ({ animalsRevision: s.animalsRevision + 1 }));
+      return res;
+    },
+
+    getAllMounts: () => activeAnimalManager.mounts.getAllMounts(),
+
+    getActiveMount: () => activeAnimalManager.mounts.getActiveMount(),
+
+    getEffectiveMoveSpeedMultiplier: (isSprinting) => {
+      const pos = get().playerPosition;
+      const tile = activeStreamManager.getTileAt(pos.x, pos.y);
+      const weather = activeEcosystemManager.getForecastAt(pos)?.today;
+      return activeAnimalManager.mounts.getEffectiveSpeedMultiplier({
+        terrain: tile?.terrain,
+        weather,
+        isSprinting,
+      });
+    },
+
+    setMountSprinting: (sprinting) => {
+      if (get().isMountSprinting !== sprinting) {
+        set({ isMountSprinting: sprinting });
+      }
+    },
+
+    toggleMountActive: () => {
+      const state = get();
+      const tile = activeStreamManager.getTileAt(state.playerPosition.x, state.playerPosition.y);
+      const isIndoorOrDungeon =
+        tile !== undefined &&
+        (tile.feature === 'building_door' || tile.feature === 'dungeon_entrance');
+
+      const res = activeAnimalManager.mounts.getIsMounted()
+        ? activeAnimalManager.mounts.dismount(state.playerPosition)
+        : activeAnimalManager.mounts.mountActive({
+            playerPosition: state.playerPosition,
+            isInsideBuildingOrDungeon: isIndoorOrDungeon,
+          });
+
+      const activeMount = activeAnimalManager.mounts.getActiveMount();
+      set((s) => ({
+        isMounted: activeAnimalManager.mounts.getIsMounted(),
+        isMountSprinting: activeAnimalManager.mounts.getIsMounted() ? s.isMountSprinting : false,
+        mountStamina: activeMount?.stamina ?? 0,
+        mountMaxStamina: activeMount?.maxStamina ?? 100,
+        animalsRevision: s.animalsRevision + 1,
+        statusBanner: res.message,
+      }));
+      return res;
+    },
+
+    whistleSummonMount: () => {
+      const state = get();
+      const tile = activeStreamManager.getTileAt(state.playerPosition.x, state.playerPosition.y);
+      const isIndoorOrDungeon =
+        tile !== undefined &&
+        (tile.feature === 'building_door' || tile.feature === 'dungeon_entrance');
+      const res = activeAnimalManager.mounts.whistleSummon({
+        playerPosition: state.playerPosition,
+        isInsideBuildingOrDungeon: isIndoorOrDungeon,
+      });
+      set((s) => ({
+        animalsRevision: s.animalsRevision + 1,
+        statusBanner: res.message,
+      }));
+      return res;
+    },
+
+    setActiveMount: (id) => {
+      const res = activeAnimalManager.mounts.setActiveMount(id);
+      const activeMount = activeAnimalManager.mounts.getActiveMount();
+      if (res.ok) {
+        set((s) => ({
+          mountStamina: activeMount?.stamina ?? 0,
+          mountMaxStamina: activeMount?.maxStamina ?? 100,
+          animalsRevision: s.animalsRevision + 1,
+        }));
+      }
+      return res;
+    },
+
+    buyMount: (type, customName) => {
+      const day = useSimulationStore.getState().clock.totalDaysElapsed;
+      const res = activeAnimalManager.buyMountFromStable({
+        type,
+        name: customName,
+        outdoorPosition: lastOutdoorPosition,
+        currentDay: day,
+      });
+      if (res.ok) {
+        const activeMount = activeAnimalManager.mounts.getActiveMount();
+        useSimulationStore.getState().logWorldEvent(res.message);
+        set((s) => ({
+          playerGold: activeEconomyManager.getPlayerGold(),
+          mountStamina: activeMount?.stamina ?? 0,
+          mountMaxStamina: activeMount?.maxStamina ?? 100,
+          animalsRevision: s.animalsRevision + 1,
+          economyRevision: s.economyRevision + 1,
+        }));
+      }
+      return res;
+    },
+
+    rentDailyMount: (type) => {
+      const day = useSimulationStore.getState().clock.totalDaysElapsed;
+      const res = activeAnimalManager.rentDailyMountFromStable({
+        type,
+        outdoorPosition: lastOutdoorPosition,
+        currentDay: day,
+      });
+      if (res.ok) {
+        const activeMount = activeAnimalManager.mounts.getActiveMount();
+        useSimulationStore.getState().logWorldEvent(res.message);
+        set((s) => ({
+          playerGold: activeEconomyManager.getPlayerGold(),
+          mountStamina: activeMount?.stamina ?? 0,
+          mountMaxStamina: activeMount?.maxStamina ?? 100,
+          animalsRevision: s.animalsRevision + 1,
+          economyRevision: s.economyRevision + 1,
+        }));
+      }
+      return res;
+    },
+
+    sellMount: (id) => {
+      const res = activeAnimalManager.sellMountToStable(id);
+      if (res.ok) {
+        const activeMount = activeAnimalManager.mounts.getActiveMount();
+        useSimulationStore.getState().logWorldEvent(res.message);
+        set((s) => ({
+          playerGold: activeEconomyManager.getPlayerGold(),
+          isMounted: activeAnimalManager.mounts.getIsMounted(),
+          mountStamina: activeMount?.stamina ?? 0,
+          mountMaxStamina: activeMount?.maxStamina ?? 100,
+          animalsRevision: s.animalsRevision + 1,
+          economyRevision: s.economyRevision + 1,
+        }));
+      }
+      return res;
+    },
+
+    boardMountAtStable: (id) => {
+      const state = get();
+      const nearest = findNearestSettlement(state.world, state.playerPosition);
+      const res = activeAnimalManager.boardMountWithFee(id, nearest.id);
+      if (res.ok) {
+        set((s) => ({
+          playerGold: activeEconomyManager.getPlayerGold(),
+          isMounted: activeAnimalManager.mounts.getIsMounted(),
+          animalsRevision: s.animalsRevision + 1,
+          economyRevision: s.economyRevision + 1,
+        }));
+      }
+      return res;
+    },
+
+    retrieveMountFromStable: (id) => {
+      const res = activeAnimalManager.mounts.retrieveMountFromStable(id, lastOutdoorPosition);
+      const activeMount = activeAnimalManager.mounts.getActiveMount();
+      if (res.ok) {
+        set((s) => ({
+          mountStamina: activeMount?.stamina ?? 0,
+          mountMaxStamina: activeMount?.maxStamina ?? 100,
+          animalsRevision: s.animalsRevision + 1,
+        }));
+      }
+      return res;
+    },
+
+    feedMountForBond: (id) => {
+      const res = activeAnimalManager.mounts.feedMountForBond(id);
+      const activeMount = activeAnimalManager.mounts.getActiveMount();
+      if (res.ok) {
+        set((s) => ({
+          mountStamina: activeMount?.stamina ?? 0,
+          mountMaxStamina: activeMount?.maxStamina ?? 100,
+          animalsRevision: s.animalsRevision + 1,
+        }));
+      }
+      return res;
+    },
+
+    packItemToSaddlebag: (mountId, itemKey, quality, quantity) => {
+      const res = activeAnimalManager.transferSatchelToSaddlebag({
+        mountId,
+        itemKey,
+        quality,
+        quantity,
+      });
+      if (res.ok) {
+        set((s) => ({
+          animalsRevision: s.animalsRevision + 1,
+          economyRevision: s.economyRevision + 1,
+        }));
+      }
+      return res;
+    },
+
+    unpackItemFromSaddlebag: (mountId, itemKey, quality, quantity) => {
+      const res = activeAnimalManager.transferSaddlebagToSatchel({
+        mountId,
+        itemKey,
+        quality,
+        quantity,
+      });
+      if (res.ok) {
+        set((s) => ({
+          animalsRevision: s.animalsRevision + 1,
+          economyRevision: s.economyRevision + 1,
         }));
       }
       return res;

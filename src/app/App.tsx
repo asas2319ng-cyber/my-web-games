@@ -16,11 +16,14 @@ import {
   Map as MapIcon,
   MessageSquare,
   Pause,
+  PawPrint,
   Play,
   ScrollText,
   Shovel,
   Tag,
   Users,
+  Volume2,
+  Wind,
   X,
 } from 'lucide-react';
 import { Season } from '@/core';
@@ -34,6 +37,7 @@ const LazyChronicleFeedModal = lazy(() => import('@/ui/ChronicleFeedModal'));
 const LazyNpcProfilePanel = lazy(() => import('@/ui/NpcProfilePanel'));
 const LazyDialogueModal = lazy(() => import('@/ui/DialogueModal'));
 const LazyEconomyPanel = lazy(() => import('@/ui/panels/EconomyPanel'));
+const LazyAnimalsAndMountsPanel = lazy(() => import('@/ui/panels/AnimalsAndMountsPanel'));
 const LazySaveLoadModal = lazy(() => import('@/ui/SaveLoadModal'));
 
 const SEASON_STYLE: Record<Season, string> = {
@@ -56,6 +60,7 @@ export function App() {
 
   const clock = useSimulationStore((s) => s.clock);
   const weather = useSimulationStore((s) => s.weather);
+  const tomorrowWeather = useSimulationStore((s) => s.tomorrowWeather);
   const togglePause = useSimulationStore((s) => s.togglePause);
   const sleepToNextMorning = useSimulationStore((s) => s.sleepToNextMorning);
 
@@ -72,6 +77,14 @@ export function App() {
   const totalWaystones = useWorldStore((s) => s.world.waystones.length);
   const settlementCount = useWorldStore((s) => s.world.settlements.length);
   const playerGold = useWorldStore((s) => s.playerGold);
+  const isMounted = useWorldStore((s) => s.isMounted);
+  const isMountSprinting = useWorldStore((s) => s.isMountSprinting);
+  const mountStamina = useWorldStore((s) => s.mountStamina);
+  const mountMaxStamina = useWorldStore((s) => s.mountMaxStamina);
+  const pendingYieldsCount = useWorldStore((s) => s.pendingYieldsCount);
+  const toggleMountActive = useWorldStore((s) => s.toggleMountActive);
+  const whistleSummonMount = useWorldStore((s) => s.whistleSummonMount);
+  const setMountSprinting = useWorldStore((s) => s.setMountSprinting);
   const deltaCount = useWorldStore((s) => s.deltaCount);
   const npcDeltaCount = useWorldStore((s) => s.npcDeltaCount);
   const statusBanner = useWorldStore((s) => s.statusBanner);
@@ -161,6 +174,21 @@ export function App() {
             <Users className="h-4 w-4 shrink-0 text-emerald-300" aria-hidden="true" />
             <span>NPCs</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => openModal('animals_mounts')}
+            data-testid="hud-animals-btn"
+            className="inline-flex min-h-11 min-w-11 cursor-pointer items-center gap-1.5 rounded-xl border border-orange-400/50 bg-[#141020]/82 px-3 py-2 text-xs font-bold text-orange-100 shadow-md backdrop-blur-md transition hover:bg-orange-900/55 active:scale-95"
+          >
+            <PawPrint className="h-4 w-4 shrink-0 text-orange-300" aria-hidden="true" />
+            <span>Animals &amp; Mounts</span>
+            {pendingYieldsCount > 0 && (
+              <span className="rounded-full bg-yellow-400/25 px-1.5 py-0.5 font-mono text-[10px] text-yellow-200">
+                +{pendingYieldsCount}
+              </span>
+            )}
+          </button>
         </nav>
       </section>
 
@@ -180,7 +208,10 @@ export function App() {
             </span>
           </div>
           <div className="mt-0.5 flex items-center gap-2">
-            <span className="hidden items-center gap-1 text-[11px] text-amber-100/80 sm:inline-flex">
+            <span
+              className="hidden items-center gap-1 text-[11px] text-amber-100/85 sm:inline-flex"
+              data-testid="hud-weather-today"
+            >
               <CloudSun className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
               {weather}
             </span>
@@ -191,6 +222,12 @@ export function App() {
             <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
               1x
             </span>
+          </div>
+          <div
+            className="mt-0.5 hidden text-[10px] text-sky-200/75 sm:block"
+            data-testid="hud-weather-tomorrow"
+          >
+            Tomorrow: {tomorrowWeather}
           </div>
         </div>
 
@@ -299,12 +336,12 @@ export function App() {
         </aside>
       )}
 
-      {/* TOP-CENTER TRANSLUCENT TOAST BANNER */}
+      {/* TRANSLUCENT TOAST BANNER (bottom-center on iPad/desktop so it never overlaps HUD buttons) */}
       {statusBanner !== null && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed top-20 left-1/2 z-20 flex max-w-[90vw] -translate-x-1/2 items-center gap-2 rounded-xl border border-cyan-400/50 bg-[#101828]/88 py-1.5 pr-1.5 pl-3.5 text-xs font-medium text-cyan-100 shadow-lg backdrop-blur-md"
+          className="fixed top-36 left-1/2 z-30 flex max-w-[min(27rem,90vw)] -translate-x-1/2 items-center gap-2 rounded-xl border border-cyan-400/50 bg-[#101828]/90 py-1.5 pr-1.5 pl-3.5 text-xs font-medium text-cyan-100 shadow-lg backdrop-blur-md md:top-auto md:bottom-5"
         >
           <span>{statusBanner}</span>
           <button
@@ -393,11 +430,58 @@ export function App() {
         <div aria-hidden="true" />
       </section>
 
-      {/* BOTTOM-RIGHT iPAD ACTION CONTROLS: Talk / Interact + Till / Action */}
+      {/* BOTTOM-RIGHT iPAD ACTION CONTROLS: Mount/Whistle + Talk / Interact + Farm Action */}
       <section
         aria-label="Touch interaction controls"
         className="hud-bottom-right fixed z-20 flex flex-col items-end gap-2 touch-none"
       >
+        <div className="flex items-center gap-1.5">
+          {isMounted && (
+            <button
+              type="button"
+              aria-pressed={isMountSprinting}
+              data-testid="hud-mount-sprint-btn"
+              onClick={() => setMountSprinting(!isMountSprinting)}
+              className={`inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1 rounded-xl border px-3 py-2 text-xs font-bold shadow-lg backdrop-blur-md transition active:scale-95 ${
+                isMountSprinting
+                  ? 'border-amber-300 bg-amber-500/35 text-amber-100'
+                  : 'border-amber-400/50 bg-[#1a1428]/85 text-amber-100'
+              }`}
+            >
+              <Wind className="h-4 w-4 text-amber-300" aria-hidden="true" />
+              <span>
+                Sprint {Math.round(mountStamina)}/{mountMaxStamina}
+              </span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => whistleSummonMount()}
+            aria-label="Whistle summon mount"
+            data-testid="hud-whistle-btn"
+            className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1 rounded-xl border border-cyan-400/55 bg-[#141020]/85 px-3 py-2 text-xs font-bold text-cyan-100 shadow-lg backdrop-blur-md transition hover:bg-cyan-900/60 active:scale-95"
+          >
+            <Volume2 className="h-4 w-4 text-cyan-300" aria-hidden="true" />
+            <span className="hidden sm:inline">Whistle</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => toggleMountActive()}
+            aria-pressed={isMounted}
+            data-testid="hud-mount-btn"
+            className={`inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold shadow-lg backdrop-blur-md transition active:scale-95 ${
+              isMounted
+                ? 'border-orange-300 bg-orange-950/85 text-orange-100'
+                : 'border-orange-400/55 bg-[#141020]/85 text-orange-100 hover:bg-orange-900/55'
+            }`}
+          >
+            <PawPrint className="h-4 w-4 text-orange-300" aria-hidden="true" />
+            <span>{isMounted ? 'Dismount' : 'Mount'}</span>
+          </button>
+        </div>
+
         <button
           type="button"
           onClick={interactNearest}
@@ -415,7 +499,7 @@ export function App() {
           className="inline-flex min-h-12 min-w-36 cursor-pointer items-center justify-center gap-2 rounded-2xl border border-amber-400/55 bg-[#1a1428]/85 px-4 py-3 text-xs font-bold text-amber-100 shadow-xl backdrop-blur-md transition hover:bg-amber-900/65 active:scale-95"
         >
           <Shovel className="h-5 w-5 shrink-0 text-amber-300" aria-hidden="true" />
-          <span>Till / Action ({deltaCount})</span>
+          <span>Farm / Till ({deltaCount})</span>
         </button>
       </section>
 
@@ -481,9 +565,21 @@ export function App() {
       </FloatingModal>
 
       <FloatingModal
+        open={activeModal === 'animals_mounts'}
+        title="Animals, Mounts & 28-Day Nature Cycle"
+        subtitle="Livestock & Overnight Yields · Companion Pets & Wild Taming · Riding Mounts, Saddlebags & Stables · Simulation auto-paused"
+        maxWidthClass="max-w-6xl"
+        onClose={closeModal}
+      >
+        <Suspense fallback={<ModalLoadingFallback />}>
+          <LazyAnimalsAndMountsPanel />
+        </Suspense>
+      </FloatingModal>
+
+      <FloatingModal
         open={activeModal === 'save_load'}
         title="Save & Load World (Schema v2)"
-        subtitle="IndexedDB delta-only storage with v1 migration and compact NPC & Economy deltas"
+        subtitle="IndexedDB delta-only storage with v1 migration and compact NPC, Economy, Family, Nature & Animal deltas"
         maxWidthClass="max-w-2xl"
         onClose={closeModal}
       >

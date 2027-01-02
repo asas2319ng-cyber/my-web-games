@@ -110,7 +110,7 @@ export function LocalExplorerCanvas({ touchMoveVectorRef }: LocalExplorerCanvasP
     };
   }, [pauseForTabHide, touchMoveVectorRef]);
 
-  // Keyboard walking & action shortcuts (WASD / Arrows, E to Talk/Interact, Space to Till — ZERO speed-up keys!)
+  // Keyboard walking & action shortcuts (WASD / Arrows, Shift Sprint on Mount, M Mount, H Whistle, E Talk, Space Farm — ZERO speed-up keys!)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -130,21 +130,35 @@ export function LocalExplorerCanvas({ touchMoveVectorRef }: LocalExplorerCanvasP
         key === 'arrowup' ||
         key === 'arrowdown' ||
         key === 'arrowleft' ||
-        key === 'arrowright'
+        key === 'arrowright' ||
+        key === 'shift'
       ) {
-        e.preventDefault();
+        if (key !== 'shift') e.preventDefault();
         pressedKeysRef.current.add(key);
+        if (key === 'shift') {
+          useWorldStore.getState().setMountSprinting(true);
+        }
       } else if (key === 'e') {
         e.preventDefault();
         useWorldStore.getState().interactNearest();
       } else if (key === ' ') {
         e.preventDefault();
         useWorldStore.getState().tillCurrentTile();
+      } else if (key === 'm') {
+        e.preventDefault();
+        useWorldStore.getState().toggleMountActive();
+      } else if (key === 'h') {
+        e.preventDefault();
+        useWorldStore.getState().whistleSummonMount();
       }
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
-      pressedKeysRef.current.delete(e.key.toLowerCase());
+      const key = e.key.toLowerCase();
+      pressedKeysRef.current.delete(key);
+      if (key === 'shift') {
+        useWorldStore.getState().setMountSprinting(false);
+      }
     };
 
     window.addEventListener('keydown', handleKeyDown);
@@ -155,7 +169,7 @@ export function LocalExplorerCanvas({ touchMoveVectorRef }: LocalExplorerCanvasP
     };
   }, []);
 
-  // Main fixed-1x game loop + Canvas 2D streamed chunk & NPC renderer
+  // Main fixed-1x game loop + Canvas 2D streamed chunk, NPC, pet, mount & weather renderer
   useEffect(() => {
     let rafId = 0;
     let lastTimeMs = performance.now();
@@ -183,8 +197,11 @@ export function LocalExplorerCanvas({ touchMoveVectorRef }: LocalExplorerCanvasP
 
         if (vx !== 0 || vy !== 0) {
           const len = Math.hypot(vx, vy) || 1;
-          const stepDist = WALK_TILES_PER_SECOND * clampedDelta;
-          useWorldStore.getState().movePlayer((vx / len) * stepDist, (vy / len) * stepDist);
+          const ws = useWorldStore.getState();
+          const sprinting = keys.has('shift') || ws.isMountSprinting;
+          const speedMult = ws.getEffectiveMoveSpeedMultiplier(sprinting);
+          const stepDist = WALK_TILES_PER_SECOND * speedMult * clampedDelta;
+          ws.movePlayer((vx / len) * stepDist, (vy / len) * stepDist);
         }
       }
 
@@ -212,6 +229,11 @@ export function LocalExplorerCanvas({ touchMoveVectorRef }: LocalExplorerCanvasP
             selectedNpcId: worldState.selectedNpcId,
             hoveredNpcId: hoveredNpcIdRef.current,
             showNpcLabels: worldState.showNpcLabels,
+            weatherType: worldState.getCurrentWeatherType(),
+            farmPlots: worldState.getAllFarmPlots(),
+            activePet: worldState.getActivePet(),
+            activeMount: worldState.getActiveMount(),
+            isMounted: worldState.isMounted,
           });
         }
       }
