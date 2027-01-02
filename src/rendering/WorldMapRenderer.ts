@@ -1,4 +1,5 @@
 import { WaystoneId } from '@/core';
+import { WorldMapTravelerMarker } from '@/simulation';
 import {
   BiomeType,
   MacroWorld,
@@ -106,6 +107,7 @@ export class WorldMapRenderer {
     readonly selectedSettlementId: string | null;
     readonly selectedWaystoneId: string | null;
     readonly isWaystoneUnlocked: (id: WaystoneId) => boolean;
+    readonly travelers?: readonly WorldMapTravelerMarker[];
   }): void {
     const {
       ctx,
@@ -116,6 +118,7 @@ export class WorldMapRenderer {
       selectedSettlementId,
       selectedWaystoneId,
       isWaystoneUnlocked,
+      travelers = [],
     } = params;
 
     const toX = (tx: number): number => (tx / world.widthTiles) * width;
@@ -208,6 +211,21 @@ export class WorldMapRenderer {
       ctx.strokeStyle = isSelected ? '#ffffff' : 'rgba(15, 13, 26, 0.9)';
       ctx.lineWidth = isSelected ? 2.5 : 1;
       ctx.stroke();
+    }
+
+    // 5b. Active Inter-Settlement Caravans, Couriers, Road Patrols & Bards
+    for (const traveler of travelers) {
+      const tx = toX(traveler.x);
+      const ty = toY(traveler.y);
+      ctx.fillStyle =
+        traveler.occupationId === 'CaravanMerchant'
+          ? '#fbbf24'
+          : traveler.occupationId === 'Courier'
+            ? '#38bdf8'
+            : traveler.occupationId === 'RoadPatrol'
+              ? '#60a5fa'
+              : '#f472b6';
+      ctx.fillRect(Math.round(tx) - 1, Math.round(ty) - 1, 3, 3);
     }
 
     // 6. Arcane Waystones (diamonds: bright cyan if unlocked, muted purple if locked)

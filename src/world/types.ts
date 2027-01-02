@@ -58,9 +58,9 @@ export const CULTURE_RACES = [
   'Human',
   'Elf',
   'Dwarf',
-  'Beastkin',
-  'Halfling',
-  'Arcaneborn',
+  'Beastfolk',
+  'Orc',
+  'AncientBloodline',
 ] as const;
 
 export type CultureRace = (typeof CULTURE_RACES)[number];

@@ -1,4 +1,5 @@
-import { ClockSnapshot, Season, WaystoneId } from '@/core';
+import { ClockSnapshot, NpcId, Season, WaystoneId } from '@/core';
+import { RenderableNpcSnapshot } from '@/simulation';
 import {
   CHUNK_SIZE,
   ChunkKey,
@@ -10,8 +11,9 @@ import {
   TileData,
   makeChunkKey,
 } from '@/world';
+import { LabelRect, WORLD_TILE_PX, drawNpcSprite } from '@/rendering/NpcSpriteRenderer';
 
-const TILE_PX = 20;
+const TILE_PX = WORLD_TILE_PX;
 const CHUNK_PX = CHUNK_SIZE * TILE_PX;
 
 const TERRAIN_COLORS_BY_SEASON: Record<Season, Record<TerrainType, string>> = {
@@ -289,6 +291,10 @@ export class WorldChunkRenderer {
     readonly elapsedSeconds: number;
     readonly getChunk: (cx: number, cy: number) => LoadedChunk | undefined;
     readonly isWaystoneUnlocked: (id: WaystoneId) => boolean;
+    readonly visibleNpcs?: readonly RenderableNpcSnapshot[];
+    readonly selectedNpcId?: NpcId | null;
+    readonly hoveredNpcId?: NpcId | null;
+    readonly showNpcLabels?: boolean;
   }): void {
     const {
       ctx,
@@ -302,6 +308,10 @@ export class WorldChunkRenderer {
       elapsedSeconds,
       getChunk,
       isWaystoneUnlocked,
+      visibleNpcs = [],
+      selectedNpcId = null,
+      hoveredNpcId = null,
+      showNpcLabels = false,
     } = params;
 
     if (this.cachedSeason !== clock.season) {
@@ -372,7 +382,87 @@ export class WorldChunkRenderer {
       ctx.fillText(label, sx + 10, sy - 8);
     }
 
-    // 3. Settlement nameplates on screen
+    // 3. Depth-sorted Visible Sight Ring NPCs + Cozy Explorer Avatar
+    const onScreenNpcs: Array<{
+      readonly npc: RenderableNpcSnapshot;
+      readonly sx: number;
+      readonly sy: number;
+    }> = [];
+
+    for (const npc of visibleNpcs) {
+      const sx = npc.x * TILE_PX - camOriginPxX + TILE_PX * 0.5;
+      const sy = npc.y * TILE_PX - camOriginPxY + TILE_PX * 0.5;
+      if (sx < -48 || sy < -48 || sx > width + 48 || sy > height + 48) {
+        continue;
+      }
+      onScreenNpcs.push({ npc, sx, sy });
+    }
+    onScreenNpcs.sort((a, b) => a.sy - b.sy);
+
+    const playerScreenX = Math.round(width * 0.5);
+    const playerScreenY = Math.round(height * 0.5);
+    let playerDrawn = false;
+
+    const drawPlayerAvatar = (): void => {
+      // Drop shadow
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+      ctx.fillRect(playerScreenX - 7, playerScreenY + 5, 14, 5);
+      // Cloak / body
+      ctx.fillStyle = '#2563eb';
+      ctx.fillRect(playerScreenX - 6, playerScreenY - 3, 12, 10);
+      // Scarf
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(playerScreenX - 6, playerScreenY - 4, 12, 3);
+      // Head
+      ctx.fillStyle = '#fde2c4';
+      ctx.fillRect(playerScreenX - 5, playerScreenY - 11, 10, 7);
+      // Hat
+      ctx.fillStyle = '#92400e';
+      ctx.fillRect(playerScreenX - 7, playerScreenY - 14, 14, 4);
+    };
+
+    let selectedEntry: { readonly npc: RenderableNpcSnapshot; readonly sx: number; readonly sy: number } | null = null;
+    const occupiedLabelRects: LabelRect[] = [];
+    for (const entry of onScreenNpcs) {
+      if (!playerDrawn && entry.sy >= playerScreenY) {
+        drawPlayerAvatar();
+        playerDrawn = true;
+      }
+      const isSelected = entry.npc.id === selectedNpcId;
+      if (isSelected) {
+        selectedEntry = entry;
+      }
+      drawNpcSprite({
+        ctx,
+        npc: entry.npc,
+        screenX: entry.sx,
+        screenY: entry.sy,
+        isSelected: false,
+        isHovered: entry.npc.id === hoveredNpcId && !isSelected,
+        showLabel: showNpcLabels && !isSelected,
+        elapsedSeconds,
+        occupiedLabelRects,
+      });
+    }
+    if (!playerDrawn) {
+      drawPlayerAvatar();
+    }
+
+    // Draw selected NPC cleanly on top with bright badge
+    if (selectedEntry !== null) {
+      drawNpcSprite({
+        ctx,
+        npc: selectedEntry.npc,
+        screenX: selectedEntry.sx,
+        screenY: selectedEntry.sy,
+        isSelected: true,
+        isHovered: selectedEntry.npc.id === hoveredNpcId,
+        showLabel: true,
+        elapsedSeconds,
+      });
+    }
+
+    // 4. Settlement nameplates on screen
     for (const s of world.settlements) {
       const sx = Math.round(s.center.x * TILE_PX - camOriginPxX);
       const rawSy = Math.round((s.center.y - Math.min(11, s.radius - 2)) * TILE_PX - camOriginPxY);
@@ -392,25 +482,6 @@ export class WorldChunkRenderer {
       ctx.fillStyle = '#fde68a';
       ctx.fillText(badge, sx, sy + 4);
     }
-
-    // 4. Pixel-art Cozy Explorer Avatar at viewport center
-    const playerScreenX = Math.round(width * 0.5);
-    const playerScreenY = Math.round(height * 0.5);
-    // Drop shadow
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
-    ctx.fillRect(playerScreenX - 7, playerScreenY + 5, 14, 5);
-    // Cloak / body
-    ctx.fillStyle = '#2563eb';
-    ctx.fillRect(playerScreenX - 6, playerScreenY - 3, 12, 10);
-    // Scarf
-    ctx.fillStyle = '#f59e0b';
-    ctx.fillRect(playerScreenX - 6, playerScreenY - 4, 12, 3);
-    // Head
-    ctx.fillStyle = '#fde2c4';
-    ctx.fillRect(playerScreenX - 5, playerScreenY - 11, 10, 7);
-    // Hat
-    ctx.fillStyle = '#92400e';
-    ctx.fillRect(playerScreenX - 7, playerScreenY - 14, 14, 4);
 
     // 5. Daylight Tint
     const tint = getDaylightOverlay(clock.minuteOfDay);

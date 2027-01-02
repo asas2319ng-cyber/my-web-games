@@ -54,6 +54,10 @@ const INITIAL_SEED = 'living-world-v3-hearth';
 const engine = createBootstrappedEngine(INITIAL_SEED);
 const worldId = createWorldId('world:hearthvale-v3');
 
+export function getSimulationEngine(): SimulationEngine {
+  return engine;
+}
+
 let nextEntryId = 1;
 
 function appendEntry(

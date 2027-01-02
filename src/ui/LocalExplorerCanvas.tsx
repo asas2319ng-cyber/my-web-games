@@ -1,15 +1,21 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
   Compass,
+  Cpu,
   Database,
   HardDriveDownload,
   Layers,
   Shovel,
+  Tag,
+  Users,
 } from 'lucide-react';
+import { NpcId } from '@/core';
+import { OCCUPATION_IDS } from '@/data/definitions/occupations';
+import { RACE_IDS } from '@/data/definitions/races';
 import { useSimulationStore } from '@/app/store/useSimulationStore';
 import {
   subscribeChunkEviction,
@@ -17,6 +23,7 @@ import {
   useWorldStore,
 } from '@/app/store/useWorldStore';
 import { WorldChunkRenderer } from '@/rendering/WorldChunkRenderer';
+import { hitTestVisibleNpc } from '@/rendering/NpcSpriteRenderer';
 
 const MAX_FRAME_DELTA_SECONDS = 0.1;
 const WALK_TILES_PER_SECOND = 10.5;
@@ -24,6 +31,8 @@ const WALK_TILES_PER_SECOND = 10.5;
 export function LocalExplorerCanvas() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pressedKeysRef = useRef<Set<string>>(new Set());
+  const hoveredNpcIdRef = useRef<NpcId | null>(null);
+  const [isHoveringNpc, setIsHoveringNpc] = useState(false);
   const renderer = useMemo(() => new WorldChunkRenderer(), []);
 
   const clock = useSimulationStore((s) => s.clock);
@@ -32,11 +41,15 @@ export function LocalExplorerCanvas() {
 
   const playerPosition = useWorldStore((s) => s.playerPosition);
   const showRingOverlay = useWorldStore((s) => s.showRingOverlay);
+  const showNpcLabels = useWorldStore((s) => s.showNpcLabels);
   const streamingMetrics = useWorldStore((s) => s.streamingMetrics);
+  const lodTelemetry = useWorldStore((s) => s.lodTelemetry);
   const unlockedWaystoneIds = useWorldStore((s) => s.unlockedWaystoneIds);
   const totalWaystones = useWorldStore((s) => s.world.waystones.length);
   const deltaCount = useWorldStore((s) => s.deltaCount);
   const toggleRingOverlay = useWorldStore((s) => s.toggleRingOverlay);
+  const toggleNpcLabels = useWorldStore((s) => s.toggleNpcLabels);
+  const selectNpc = useWorldStore((s) => s.selectNpc);
   const movePlayer = useWorldStore((s) => s.movePlayer);
   const tillCurrentTile = useWorldStore((s) => s.tillCurrentTile);
   const saveWorld = useWorldStore((s) => s.saveWorld);
@@ -111,7 +124,7 @@ export function LocalExplorerCanvas() {
     };
   }, []);
 
-  // Main 1x loop + streamed chunk Canvas 2D render
+  // Main 1x loop + streamed chunk & materialized NPC Canvas 2D render
   useEffect(() => {
     let rafId = 0;
     let lastTimeMs = performance.now();
@@ -160,6 +173,10 @@ export function LocalExplorerCanvas() {
             elapsedSeconds,
             getChunk: worldState.getLoadedChunk,
             isWaystoneUnlocked: worldState.isWaystoneUnlocked,
+            visibleNpcs: worldState.getVisibleNpcs(),
+            selectedNpcId: worldState.selectedNpcId,
+            hoveredNpcId: hoveredNpcIdRef.current,
+            showNpcLabels: worldState.showNpcLabels,
           });
         }
       }
@@ -173,13 +190,64 @@ export function LocalExplorerCanvas() {
     };
   }, [renderer, stepFrame]);
 
+  const toCanvasCoords = (clientX: number, clientY: number): { x: number; y: number } | null => {
+    const canvas = canvasRef.current;
+    if (canvas === null) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return {
+      x: ((clientX - rect.left) * canvas.width) / rect.width,
+      y: ((clientY - rect.top) * canvas.height) / rect.height,
+    };
+  };
+
+  const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const coords = toCanvasCoords(e.clientX, e.clientY);
+    const canvas = canvasRef.current;
+    if (coords === null || canvas === null) return;
+
+    const worldState = useWorldStore.getState();
+    const hitId = hitTestVisibleNpc({
+      canvasX: coords.x,
+      canvasY: coords.y,
+      canvasWidth: canvas.width,
+      canvasHeight: canvas.height,
+      playerPosition: worldState.playerPosition,
+      npcs: worldState.getVisibleNpcs(),
+    });
+    if (hitId !== null) {
+      selectNpc(hitId);
+    }
+  };
+
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const coords = toCanvasCoords(e.clientX, e.clientY);
+    const canvas = canvasRef.current;
+    if (coords === null || canvas === null) return;
+
+    const worldState = useWorldStore.getState();
+    const hitId = hitTestVisibleNpc({
+      canvasX: coords.x,
+      canvasY: coords.y,
+      canvasWidth: canvas.width,
+      canvasHeight: canvas.height,
+      playerPosition: worldState.playerPosition,
+      npcs: worldState.getVisibleNpcs(),
+    });
+    hoveredNpcIdRef.current = hitId;
+    const nextHover = hitId !== null;
+    if (nextHover !== isHoveringNpc) {
+      setIsHoveringNpc(nextHover);
+    }
+  };
+
   const nearestPlace = getNearestSettlement();
   const regionName = getCurrentRegionName();
 
   return (
     <div className="flex flex-col gap-3">
-      {/* Live 3-Ring Chunk Streaming Telemetry */}
-      <div className="grid grid-cols-2 gap-2 rounded-2xl border border-amber-800/40 bg-[#181324]/95 p-3 text-xs sm:grid-cols-4">
+      {/* Live 3-Ring Chunk Streaming + Multi-Tier LOD Performance HUD */}
+      <div className="grid grid-cols-2 gap-2 rounded-2xl border border-amber-800/40 bg-[#181324]/95 p-3 text-xs sm:grid-cols-3 xl:grid-cols-6">
         <div className="rounded-xl bg-[#120e1b] px-3 py-2">
           <div className="text-[11px] text-amber-200/65">Loaded Chunks</div>
           <div className="font-mono text-sm font-bold text-emerald-300" data-testid="loaded-chunks">
@@ -194,14 +262,44 @@ export function LocalExplorerCanvas() {
         </div>
         <div className="rounded-xl bg-[#120e1b] px-3 py-2">
           <div className="text-[11px] text-amber-200/65">Active Memory</div>
-          <div className="font-mono text-sm font-bold text-sky-300" data-testid="active-memory">
-            {streamingMetrics.estimatedMemoryKB} KB (Evict: {streamingMetrics.evictedTotal})
+          <div className="whitespace-nowrap font-mono text-xs font-bold text-sky-300" data-testid="active-memory">
+            {streamingMetrics.estimatedMemoryKB} KB · Evict {streamingMetrics.evictedTotal}
           </div>
         </div>
         <div className="rounded-xl bg-[#120e1b] px-3 py-2">
           <div className="text-[11px] text-amber-200/65">Waystones Attuned</div>
-          <div className="font-mono text-sm font-bold text-cyan-300" data-testid="waystone-count">
+          <div className="whitespace-nowrap font-mono text-xs font-bold text-cyan-300" data-testid="waystone-count">
             {unlockedWaystoneIds.length} / {totalWaystones}
+          </div>
+        </div>
+        <div className="rounded-xl bg-[#120e1b] px-3 py-2">
+          <div className="flex items-center gap-1 text-[11px] text-amber-200/65">
+            <Users className="h-3 w-3 text-emerald-300" aria-hidden="true" />
+            <span>LOD T0–T3</span>
+          </div>
+          <div className="font-mono text-[11px] font-bold text-amber-100" data-testid="lod-tier-counts">
+            <span className="text-emerald-300">T0:{lodTelemetry.tier0Count}</span>{' '}
+            <span className="text-sky-300">T1:{lodTelemetry.tier1Count}</span>{' '}
+            <span className="text-amber-300">T2:{lodTelemetry.tier2Count}</span>{' '}
+            <span className="text-slate-400">T3:{lodTelemetry.tier3Count}</span>
+          </div>
+        </div>
+        <div className="rounded-xl bg-[#120e1b] px-3 py-2">
+          <div className="flex items-center gap-1 text-[11px] text-amber-200/65">
+            <Cpu className="h-3 w-3 text-violet-300" aria-hidden="true" />
+            <span>Pop Sim Tick</span>
+          </div>
+          <div
+            className={`whitespace-nowrap font-mono text-xs font-bold ${
+              lodTelemetry.avgTickMs < 4
+                ? 'text-emerald-300'
+                : lodTelemetry.avgTickMs < 8
+                  ? 'text-amber-300'
+                  : 'text-rose-300'
+            }`}
+            data-testid="lod-tick-ms"
+          >
+            {lodTelemetry.avgTickMs.toFixed(2)} ms · {lodTelemetry.totalPopulation.toLocaleString()}
           </div>
         </div>
       </div>
@@ -212,12 +310,20 @@ export function LocalExplorerCanvas() {
           ref={canvasRef}
           width={880}
           height={520}
+          onClick={handleCanvasClick}
+          onPointerMove={handleCanvasPointerMove}
+          onPointerLeave={() => {
+            hoveredNpcIdRef.current = null;
+            setIsHoveringNpc(false);
+          }}
           role="img"
-          aria-label={`Walkable 2D pixel-art world canvas in ${regionName} near ${nearestPlace} at tile (${Math.round(playerPosition.x)}, ${Math.round(playerPosition.y)})`}
-          className="pixel-canvas block aspect-[11/6.5] w-full touch-none"
+          aria-label={`Walkable 2D pixel-art world canvas in ${regionName} near ${nearestPlace} with ${lodTelemetry.tier0Count} active villagers visible in Sight Ring`}
+          className={`pixel-canvas block aspect-[11/6.5] w-full touch-none ${
+            isHoveringNpc ? 'cursor-pointer' : 'cursor-default'
+          }`}
         />
 
-        {/* Top-left Location Pill */}
+        {/* Top-left Location & Population Pill */}
         <div className="pointer-events-none absolute top-3 left-3 flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-[#141020]/85 px-2.5 py-1 text-xs font-semibold text-amber-100 backdrop-blur-xs">
             <Compass className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
@@ -227,6 +333,9 @@ export function LocalExplorerCanvas() {
           </span>
           <span className="rounded-lg border border-amber-500/30 bg-[#141020]/85 px-2 py-1 font-mono text-[11px] text-amber-200/80">
             Tile ({Math.round(playerPosition.x)}, {Math.round(playerPosition.y)})
+          </span>
+          <span className="hidden rounded-lg border border-emerald-500/35 bg-[#141020]/85 px-2 py-1 text-[11px] text-emerald-200 sm:inline">
+            {RACE_IDS.length} Races · {OCCUPATION_IDS.length} Jobs · Click NPC to Inspect
           </span>
         </div>
 
@@ -242,7 +351,7 @@ export function LocalExplorerCanvas() {
         )}
       </div>
 
-      {/* Controls Bar: Touch/iPad D-Pad + Delta Action + Overlay + IndexedDB Save */}
+      {/* Controls Bar: Touch/iPad D-Pad + Delta Action + Overlays + IndexedDB Save */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-800/40 bg-[#1e182b]/90 px-4 py-3 shadow-lg">
         <div className="flex items-center gap-2" role="group" aria-label="Walk movement controls">
           <button
@@ -280,7 +389,7 @@ export function LocalExplorerCanvas() {
             <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </button>
           <span className="ml-1 hidden text-xs text-amber-200/70 sm:inline">
-            WASD / Arrows · Walk East to touch Waystone
+            WASD / Arrows · Click villagers to inspect
           </span>
         </div>
 
@@ -292,6 +401,16 @@ export function LocalExplorerCanvas() {
           >
             <Shovel className="h-4 w-4" aria-hidden="true" />
             <span>Till Soil ({deltaCount})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleNpcLabels}
+            aria-pressed={showNpcLabels}
+            className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-xl border border-amber-400/45 bg-amber-950/60 px-3 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-900/70"
+          >
+            <Tag className="h-4 w-4" aria-hidden="true" />
+            <span>NPC Labels: {showNpcLabels ? 'ON' : 'OFF'}</span>
           </button>
 
           <button
