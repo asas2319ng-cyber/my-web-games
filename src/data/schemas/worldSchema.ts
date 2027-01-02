@@ -4,6 +4,7 @@ import {
   NpcSaveDeltaSchema,
   ReputationSaveStateSchema,
 } from '@/data/schemas/npcPhase3Schema';
+import { EconomySaveDeltaSchema } from '@/data/schemas/economySchema';
 import {
   BIOME_TYPES,
   CHUNK_SIZE,
@@ -160,6 +161,7 @@ export const WorldSavePayloadSchema = z.object({
   npcDeltas: z.record(z.string().min(1), NpcSaveDeltaSchema),
   reputationDelta: ReputationSaveStateSchema.optional(),
   clockState: ClockStateSchema.optional(),
+  economyDelta: EconomySaveDeltaSchema.optional(),
 });
 
 export const AnyWorldSavePayloadSchema = z.discriminatedUnion('schemaVersion', [

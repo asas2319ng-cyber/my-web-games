@@ -47,6 +47,7 @@ import {
 import { PLAYER_SUBJECT_ID } from '@/simulation/relationships/RelationshipGraph';
 import { getReputationStandingLabel } from '@/simulation/relationships/ReputationSystem';
 import { NpcRosterDescriptor } from '@/simulation/population/types';
+import { LiveSpecialtyQuote } from '@/simulation/economy/MarketSystem';
 import { DungeonZone, MacroWorld, RegionNode, SettlementNode } from '@/world/types';
 
 export type DialogueTopicId =
@@ -83,6 +84,7 @@ export interface DialogueWorldContext {
   readonly kingdomReputation: number;
   readonly playerSocialTier: number;
   readonly recentChronicleRumor?: string;
+  readonly liveMarketQuote?: LiveSpecialtyQuote | null;
 }
 
 export interface DialogueSpeakerState {
@@ -267,11 +269,19 @@ function buildTemplateVars(
 ): Record<string, string> {
   const occDef = OCCUPATION_DEFINITIONS[speaker.npc.occupationId];
   const nearestDungeon = findNearestDungeon(worldCtx.world, worldCtx.settlement);
-  const market = computeLocalSpecialtyPrice(
+  const fallbackMarket = computeLocalSpecialtyPrice(
     worldCtx.settlement,
     worldCtx.clock.totalDaysElapsed,
     worldCtx.clock.season
   );
+  const market =
+    worldCtx.liveMarketQuote !== undefined && worldCtx.liveMarketQuote !== null
+      ? {
+          specialty: worldCtx.liveMarketQuote.itemName,
+          priceGold: worldCtx.liveMarketQuote.priceGold,
+          marketTrend: worldCtx.liveMarketQuote.marketTrend,
+        }
+      : fallbackMarket;
 
   return {
     addr: voice.playerAddress,

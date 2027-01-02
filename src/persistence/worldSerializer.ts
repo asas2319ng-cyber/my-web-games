@@ -1,5 +1,6 @@
 import { DBSchema, IDBPDatabase, openDB } from 'idb';
 import { ClockState } from '@/core';
+import { EconomySaveDelta } from '@/data/schemas/economySchema';
 import { NpcSaveDelta, ReputationSaveState } from '@/data/schemas/npcPhase3Schema';
 import {
   AnyWorldSavePayloadSchema,
@@ -73,7 +74,7 @@ export function migrateWorldSavePayload(raw: unknown): WorldSavePayload {
 
 /**
  * Builds a compact, Zod-validated Schema v2 WorldSavePayload containing:
- * World Seed + Macro Metadata + Chunk Deltas + Compact NPC Deltas + Reputation + Unlocked Waystones + Player Position.
+ * World Seed + Macro Metadata + Chunk Deltas + Compact NPC Deltas + Reputation + Economy Delta + Unlocked Waystones + Player Position.
  */
 export function serializeWorldState(params: {
   readonly slotId: string;
@@ -84,6 +85,7 @@ export function serializeWorldState(params: {
   readonly npcDeltas?: Record<string, NpcSaveDelta>;
   readonly reputationDelta?: ReputationSaveState;
   readonly clockState?: ClockState;
+  readonly economyDelta?: EconomySaveDelta;
   readonly savedAtIso?: string;
 }): WorldSavePayload {
   const payload: WorldSavePayload = {
@@ -100,6 +102,7 @@ export function serializeWorldState(params: {
     npcDeltas: params.npcDeltas ?? {},
     ...(params.reputationDelta !== undefined ? { reputationDelta: params.reputationDelta } : {}),
     ...(params.clockState !== undefined ? { clockState: params.clockState } : {}),
+    ...(params.economyDelta !== undefined ? { economyDelta: params.economyDelta } : {}),
   };
 
   WorldSavePayloadSchema.parse(payload);

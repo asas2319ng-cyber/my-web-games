@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react';
-import { Lock, MapPin, Navigation, Sparkles, Users } from 'lucide-react';
+import { Coins, Lock, MapPin, Navigation, Sparkles, Users } from 'lucide-react';
 import { OCCUPATION_DEFINITIONS, OccupationId } from '@/data/definitions/occupations';
 import { RACE_DEFINITIONS, RaceId } from '@/data/definitions/races';
 import { useWorldStore } from '@/app/store/useWorldStore';
@@ -21,9 +21,11 @@ export function WorldMapOverview() {
   const populationRevision = useWorldStore((s) => s.populationRevision);
   const selectSettlement = useWorldStore((s) => s.selectSettlement);
   const selectWaystone = useWorldStore((s) => s.selectWaystone);
+  const openModal = useWorldStore((s) => s.openModal);
   const teleportToWaystone = useWorldStore((s) => s.teleportToWaystone);
   const isWaystoneUnlocked = useWorldStore((s) => s.isWaystoneUnlocked);
   const getSettlementRoster = useWorldStore((s) => s.getSettlementRoster);
+  const getSettlementTreasury = useWorldStore((s) => s.getSettlementTreasury);
   const getNpcDetail = useWorldStore((s) => s.getNpcDetail);
   const getActiveTravelerMarkers = useWorldStore((s) => s.getActiveTravelerMarkers);
 
@@ -254,6 +256,28 @@ export function WorldMapOverview() {
                   ))}
                 </div>
               )}
+
+              {(() => {
+                const treasury = getSettlementTreasury(selectedSettlement.id);
+                if (treasury === undefined) return null;
+                return (
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-amber-900/40 pt-2">
+                    <span className="font-mono text-[11px] text-amber-200/85">
+                      Wealth <strong className="text-emerald-300">{treasury.wealthIndex}</strong> ·
+                      Treasury <strong className="text-amber-300">{treasury.treasuryGold.toLocaleString()}g</strong> ·
+                      Deficit <strong className={treasury.shortageIndex >= 35 ? 'text-rose-300' : 'text-sky-300'}>{treasury.shortageIndex}%</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => openModal('economy')}
+                      className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-xl border border-yellow-400/50 bg-yellow-500/20 px-3 py-1.5 text-[11px] font-bold text-yellow-100 hover:bg-yellow-500/35"
+                    >
+                      <Coins className="h-3.5 w-3.5 text-yellow-300" aria-hidden="true" />
+                      <span>Open Market Ledger</span>
+                    </button>
+                  </div>
+                );
+              })()}
             </div>
           ) : null}
 

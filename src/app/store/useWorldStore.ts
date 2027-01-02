@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { NpcId, SeededRNG, SettlementId, WaystoneId } from '@/core';
+import { ItemQuality } from '@/data/definitions/items';
 import {
   NpcRelationshipEdge,
 } from '@/data/schemas/npcPhase3Schema';
@@ -16,15 +17,30 @@ import {
   generateMacroWorld,
 } from '@/world';
 import {
+  BankAccountState,
+  BusinessEntity,
+  BusinessKind,
+  CaravanDisruptionEvent,
+  CaravanInstance,
+  CompletedCaravanTrade,
   DialogueTopicId,
   DialogueTurn,
+  EconomyActionFeedback,
+  EconomySimulationManager,
   LodPerformanceTelemetry,
   LodSimulationManager,
   NpcRosterDescriptor,
   OtherNpcSocialContext,
+  OvernightConsignmentOrder,
+  OvernightEconomySummary,
+  PlayerSatchelSlot,
+  RegionalEconomySummary,
   RenderableNpcSnapshot,
   ReputationSummarySnapshot,
+  SettlementMarket,
   SettlementRosterSummary,
+  SettlementShopStatus,
+  SettlementTreasury,
   WorldMapTravelerMarker,
 } from '@/simulation';
 import {
@@ -44,6 +60,7 @@ export type ActiveModalKind =
   | 'chronicle'
   | 'npc_profile'
   | 'dialogue'
+  | 'economy'
   | 'save_load';
 
 export type FacingDirection = 'up' | 'down' | 'left' | 'right';
@@ -119,6 +136,12 @@ let activeLodManager: LodSimulationManager = new LodSimulationManager(
 );
 activeLodManager.syncWithStreaming(initialMetrics, activeWorld.spawnPoint, true);
 
+let activeEconomyManager: EconomySimulationManager = new EconomySimulationManager({
+  world: activeWorld,
+  population: activeLodManager.population,
+  pathfinder: activeLodManager.roadPathfinder,
+});
+
 const initialNearbyNpcs = activeLodManager.getNearbyNpcs(activeWorld.spawnPoint, 18);
 const initialSelectedNpcId: NpcId | null = initialNearbyNpcs[0]?.id ?? null;
 
@@ -157,6 +180,8 @@ export interface WorldExplorerState {
   readonly lodTelemetry: LodPerformanceTelemetry;
   readonly nearbyNpcs: readonly NpcRosterDescriptor[];
   readonly populationRevision: number;
+  readonly economyRevision: number;
+  readonly playerGold: number;
   readonly deltaCount: number;
   readonly npcDeltaCount: number;
   readonly lastSaveInfo: SaveStatusInfo | null;
@@ -195,6 +220,29 @@ export interface WorldExplorerState {
   readonly getCurrentReputationSummary: () => ReputationSummarySnapshot;
   readonly getSettlementRoster: (id: SettlementId) => SettlementRosterSummary | undefined;
   readonly getActiveTravelerMarkers: () => readonly WorldMapTravelerMarker[];
+
+  // Phase 4 Economy read-only snapshots & commands
+  readonly getSettlementMarket: (id: SettlementId) => SettlementMarket | undefined;
+  readonly getSettlementTreasury: (id: SettlementId) => SettlementTreasury | undefined;
+  readonly getSettlementBusinesses: (id: SettlementId) => readonly BusinessEntity[];
+  readonly getSettlementShopStatuses: (id: SettlementId) => readonly SettlementShopStatus[];
+  readonly getSettlementBankerName: (id: SettlementId) => string | null;
+  readonly getActiveCaravans: () => readonly CaravanInstance[];
+  readonly getRecentCaravanTrades: () => readonly CompletedCaravanTrade[];
+  readonly getRecentCaravanDisruptions: () => readonly CaravanDisruptionEvent[];
+  readonly getRegionalEconomySummaries: () => readonly RegionalEconomySummary[];
+  readonly getPlayerSatchel: () => readonly PlayerSatchelSlot[];
+  readonly getBankAccount: () => BankAccountState;
+  readonly getPendingConsignments: () => readonly OvernightConsignmentOrder[];
+  readonly getLastOvernightEconomySummary: () => OvernightEconomySummary | null;
+  readonly buyMarketItem: (settlementId: SettlementId, itemKey: string, quantity: number, quality?: ItemQuality) => EconomyActionFeedback;
+  readonly sellMarketItem: (settlementId: SettlementId, itemKey: string, quantity: number, quality?: ItemQuality) => EconomyActionFeedback;
+  readonly consignMarketItem: (settlementId: SettlementId, itemKey: string, quality: ItemQuality, quantity: number) => EconomyActionFeedback;
+  readonly depositBankGold: (settlementId: SettlementId, amountGold: number) => EconomyActionFeedback;
+  readonly withdrawBankGold: (settlementId: SettlementId, amountGold: number) => EconomyActionFeedback;
+  readonly depositVaultItem: (settlementId: SettlementId, itemKey: string, quality: ItemQuality, quantity: number) => EconomyActionFeedback;
+  readonly withdrawVaultItem: (settlementId: SettlementId, itemKey: string, quality: ItemQuality, quantity: number) => EconomyActionFeedback;
+  readonly foundPlayerBusiness: (settlementId: SettlementId, name: string, kind: BusinessKind, initialCapitalGold: number) => EconomyActionFeedback;
 }
 
 function findNearestSettlement(world: MacroWorld, pos: TileCoord): {
@@ -271,6 +319,14 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
     },
   });
 
+  simEngine.registerTickSystem({
+    id: 'economy-caravan-tick',
+    priority: 30,
+    onTick: ({ deltaRealSeconds, clock, rng }) => {
+      activeEconomyManager.tick(deltaRealSeconds, clock, rng);
+    },
+  });
+
   simEngine.registerOvernightSystem({
     id: 'population-overnight-reset',
     priority: 20,
@@ -287,6 +343,27 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
         nearbyNpcs: activeLodManager.getNearbyNpcs(state.playerPosition, 18),
         npcDeltaCount: Object.keys(activeLodManager.exportNpcDeltas()).length,
         populationRevision: state.populationRevision + 1,
+      }));
+    },
+  });
+
+  simEngine.registerOvernightSystem({
+    id: 'economy-overnight-pass',
+    priority: 30,
+    onOvernight: ({ transition, rng }) => {
+      const summary = activeEconomyManager.onOvernightPass(transition, rng);
+      const earnedText =
+        summary.totalPlayerGoldEarned > 0
+          ? ` · You earned +${summary.totalPlayerGoldEarned}g`
+          : '';
+      useSimulationStore
+        .getState()
+        .logWorldEvent(
+          `Overnight Economy & Caravans: ${summary.market.totalUnitsProduced.toLocaleString()} goods crafted · ${summary.caravans.deliveriesCompleted} caravan deliveries (${summary.caravans.unitsDelivered}u) · World Price Index ${summary.market.worldPriceIndex}${earnedText}.`
+        );
+      set((state) => ({
+        playerGold: activeEconomyManager.getPlayerGold(),
+        economyRevision: state.economyRevision + 1,
       }));
     },
   });
@@ -308,6 +385,8 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
     lodTelemetry: activeLodManager.getPerformanceTelemetry(),
     nearbyNpcs: initialNearbyNpcs,
     populationRevision: 0,
+    economyRevision: 0,
+    playerGold: activeEconomyManager.getPlayerGold(),
     deltaCount: 0,
     npcDeltaCount: 0,
     lastSaveInfo: null,
@@ -402,6 +481,14 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
         `${activeWorld.seed}::dlg::${id}::d${sim.clock.totalDaysElapsed}::t${dialogueTurnCounter}`
       );
       const latestNews = sim.chronicle.find((c) => c.kind === 'world')?.message;
+      const npcObj = activeLodManager.getNpcById(id);
+      const liveMarketQuote =
+        npcObj !== undefined
+          ? activeEconomyManager.markets.getLiveSpecialtyQuote(
+              npcObj.currentSettlementId,
+              sim.clock.totalDaysElapsed
+            )
+          : null;
       const res = activeLodManager.converseWithNpc({
         npcId: id,
         topic: 'opening',
@@ -409,6 +496,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
         weather: sim.weather,
         tomorrowWeather: sim.tomorrowWeather,
         recentChronicleRumor: latestNews,
+        liveMarketQuote,
         rng,
       });
       if (res === null) {
@@ -441,6 +529,14 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
         `${activeWorld.seed}::dlg::${session.npcId}::${topic}::d${sim.clock.totalDaysElapsed}::t${dialogueTurnCounter}`
       );
       const latestNews = sim.chronicle.find((c) => c.kind === 'world')?.message;
+      const npcObj = activeLodManager.getNpcById(session.npcId);
+      const liveMarketQuote =
+        npcObj !== undefined
+          ? activeEconomyManager.markets.getLiveSpecialtyQuote(
+              npcObj.currentSettlementId,
+              sim.clock.totalDaysElapsed
+            )
+          : null;
       const res = activeLodManager.converseWithNpc({
         npcId: session.npcId,
         topic,
@@ -448,6 +544,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
         weather: sim.weather,
         tomorrowWeather: sim.tomorrowWeather,
         recentChronicleRumor: latestNews,
+        liveMarketQuote,
         rng,
       });
       if (res === null) return;
@@ -698,6 +795,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       const npcDeltas = activeLodManager.exportNpcDeltas();
       const reputationDelta = activeLodManager.reputation.exportSaveState();
       const clockState = getSimulationEngine().clock.getState();
+      const economyDelta = activeEconomyManager.exportEconomyDelta();
 
       const payload = serializeWorldState({
         slotId: DEFAULT_SAVE_SLOT,
@@ -708,6 +806,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
         npcDeltas,
         reputationDelta,
         clockState,
+        economyDelta,
       });
 
       const res = await saveWorldToIndexedDB(payload);
@@ -717,7 +816,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       useSimulationStore
         .getState()
         .logWorldEvent(
-          `Saved World Schema v${WORLD_SAVE_SCHEMA_VERSION} to IndexedDB (${kb} KB · ${payload.unlockedWaystoneIds.length} Waystones · ${deltaCount} Chunk Deltas · ${npcDeltaCount} NPC Deltas).`
+          `Saved World Schema v${WORLD_SAVE_SCHEMA_VERSION} to IndexedDB (${kb} KB · ${payload.unlockedWaystoneIds.length} Waystones · ${deltaCount} Chunk Deltas · ${npcDeltaCount} NPC Deltas · Economy synced).`
         );
 
       set({
@@ -770,6 +869,13 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       activeLodManager.syncWithStreaming(metrics, loaded.playerPosition, true);
       const refreshedNearby = activeLodManager.getNearbyNpcs(loaded.playerPosition, 18);
 
+      activeEconomyManager = new EconomySimulationManager({
+        world: activeWorld,
+        population: activeLodManager.population,
+        pathfinder: activeLodManager.roadPathfinder,
+      });
+      activeEconomyManager.applyEconomyDelta(loaded.economyDelta);
+
       if (loaded.clockState !== undefined) {
         useSimulationStore.getState().restoreClockState(loaded.clockState);
       }
@@ -777,7 +883,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       useSimulationStore
         .getState()
         .logWorldEvent(
-          `Restored Schema v${loaded.schemaVersion} world "${loaded.metadata.seed}" (${loaded.unlockedWaystoneIds.length} Waystones, ${Object.keys(loaded.chunkDeltas).length} Chunk Deltas, ${restoredNpcs} NPC Deltas).`
+          `Restored Schema v${loaded.schemaVersion} world "${loaded.metadata.seed}" (${loaded.unlockedWaystoneIds.length} Waystones, ${Object.keys(loaded.chunkDeltas).length} Chunk Deltas, ${restoredNpcs} NPC Deltas, Economy restored).`
         );
 
       set({
@@ -790,8 +896,10 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
         unlockedWaystoneIds: activeWaystoneSystem.getUnlockedIds(),
         deltaCount: Object.keys(loaded.chunkDeltas).length,
         npcDeltaCount: restoredNpcs,
+        playerGold: activeEconomyManager.getPlayerGold(),
         populationRevision: get().populationRevision + 1,
-        statusBanner: `Restored Schema v2 save (${restoredNpcs} NPC minds/memories restored).`,
+        economyRevision: get().economyRevision + 1,
+        statusBanner: `Restored Schema v2 save (${restoredNpcs} NPC minds & Economy restored).`,
       });
     },
 
@@ -847,5 +955,184 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
     getSettlementRoster: (id) => activeLodManager.getSettlementRoster(id),
 
     getActiveTravelerMarkers: () => activeLodManager.getActiveTravelerMarkers(),
+
+    getSettlementMarket: (id) => activeEconomyManager.markets.getMarket(id),
+
+    getSettlementTreasury: (id) => activeEconomyManager.regional.getTreasury(id),
+
+    getSettlementBusinesses: (id) => activeEconomyManager.regional.getSettlementBusinesses(id),
+
+    getSettlementShopStatuses: (id) => {
+      const minuteOfDay = useSimulationStore.getState().clock.minuteOfDay;
+      return activeEconomyManager.markets.getSettlementShopStatuses(id, minuteOfDay);
+    },
+
+    getSettlementBankerName: (id) => activeEconomyManager.regional.getSettlementBankerName(id),
+
+    getActiveCaravans: () => activeEconomyManager.tradeRoutes.getCaravans(),
+
+    getRecentCaravanTrades: () => activeEconomyManager.tradeRoutes.getRecentTrades(20),
+
+    getRecentCaravanDisruptions: () => activeEconomyManager.tradeRoutes.getRecentDisruptions(20),
+
+    getRegionalEconomySummaries: () => activeEconomyManager.regional.getRegionalSummaries(),
+
+    getPlayerSatchel: () => activeEconomyManager.getPlayerSatchel(),
+
+    getBankAccount: () => activeEconomyManager.regional.getBankAccount(),
+
+    getPendingConsignments: () => activeEconomyManager.markets.getPendingConsignments('player'),
+
+    getLastOvernightEconomySummary: () => activeEconomyManager.getLastOvernightSummary(),
+
+    buyMarketItem: (settlementId, itemKey, quantity, quality = 'Normal') => {
+      const minuteOfDay = useSimulationStore.getState().clock.minuteOfDay;
+      const res = activeEconomyManager.buyItemFromSettlement({
+        settlementId,
+        itemKey,
+        quantity,
+        quality,
+        minuteOfDay,
+      });
+      if (!res.ok) {
+        return { ok: false, message: res.reason ?? 'Purchase failed.' };
+      }
+      set((state) => ({
+        playerGold: activeEconomyManager.getPlayerGold(),
+        economyRevision: state.economyRevision + 1,
+      }));
+      return {
+        ok: true,
+        message: `Bought ${res.quantity}x (${res.quality}) for ${res.netGold}g (incl. ${res.taxGold}g town tax).`,
+      };
+    },
+
+    sellMarketItem: (settlementId, itemKey, quantity, quality = 'Normal') => {
+      const minuteOfDay = useSimulationStore.getState().clock.minuteOfDay;
+      const res = activeEconomyManager.sellItemToSettlement({
+        settlementId,
+        itemKey,
+        quantity,
+        quality,
+        minuteOfDay,
+      });
+      if (!res.ok) {
+        return { ok: false, message: res.reason ?? 'Sale failed.' };
+      }
+      set((state) => ({
+        playerGold: activeEconomyManager.getPlayerGold(),
+        economyRevision: state.economyRevision + 1,
+      }));
+      return {
+        ok: true,
+        message: `Sold ${res.quantity}x (${res.quality}) for +${res.netGold}g (tax ${res.taxGold}g).`,
+      };
+    },
+
+    consignMarketItem: (settlementId, itemKey, quality, quantity) => {
+      const currentDay = useSimulationStore.getState().clock.totalDaysElapsed;
+      const feedback = activeEconomyManager.consignPlayerItem({
+        settlementId,
+        itemKey,
+        quality,
+        quantity,
+        currentDay,
+      });
+      if (feedback.ok) {
+        set((state) => ({
+          economyRevision: state.economyRevision + 1,
+        }));
+      }
+      return feedback;
+    },
+
+    depositBankGold: (settlementId, amountGold) => {
+      const minuteOfDay = useSimulationStore.getState().clock.minuteOfDay;
+      const res = activeEconomyManager.depositPlayerGoldToBank({
+        settlementId,
+        amountGold,
+        minuteOfDay,
+      });
+      if (!res.ok) {
+        return { ok: false, message: res.reason ?? 'Deposit failed.' };
+      }
+      set((state) => ({
+        playerGold: activeEconomyManager.getPlayerGold(),
+        economyRevision: state.economyRevision + 1,
+      }));
+      return {
+        ok: true,
+        message: `Deposited ${amountGold}g into Realm Bank (Balance: ${res.newBankBalance.toLocaleString()}g).`,
+      };
+    },
+
+    withdrawBankGold: (settlementId, amountGold) => {
+      const minuteOfDay = useSimulationStore.getState().clock.minuteOfDay;
+      const res = activeEconomyManager.withdrawPlayerGoldFromBank({
+        settlementId,
+        amountGold,
+        minuteOfDay,
+      });
+      if (!res.ok) {
+        return { ok: false, message: res.reason ?? 'Withdrawal failed.' };
+      }
+      set((state) => ({
+        playerGold: activeEconomyManager.getPlayerGold(),
+        economyRevision: state.economyRevision + 1,
+      }));
+      return {
+        ok: true,
+        message: `Withdrew ${amountGold}g from Realm Bank (Balance: ${res.newBankBalance.toLocaleString()}g).`,
+      };
+    },
+
+    depositVaultItem: (settlementId, itemKey, quality, quantity) => {
+      const minuteOfDay = useSimulationStore.getState().clock.minuteOfDay;
+      const feedback = activeEconomyManager.depositSatchelItemToVault({
+        settlementId,
+        itemKey,
+        quality,
+        quantity,
+        minuteOfDay,
+      });
+      if (feedback.ok) {
+        set((state) => ({ economyRevision: state.economyRevision + 1 }));
+      }
+      return feedback;
+    },
+
+    withdrawVaultItem: (settlementId, itemKey, quality, quantity) => {
+      const minuteOfDay = useSimulationStore.getState().clock.minuteOfDay;
+      const feedback = activeEconomyManager.withdrawVaultItemToSatchel({
+        settlementId,
+        itemKey,
+        quality,
+        quantity,
+        minuteOfDay,
+      });
+      if (feedback.ok) {
+        set((state) => ({ economyRevision: state.economyRevision + 1 }));
+      }
+      return feedback;
+    },
+
+    foundPlayerBusiness: (settlementId, name, kind, initialCapitalGold) => {
+      const currentDay = useSimulationStore.getState().clock.totalDaysElapsed;
+      const res = activeEconomyManager.foundPlayerBusinessWithGold({
+        settlementId,
+        name,
+        kind,
+        initialCapitalGold,
+        currentDay,
+      });
+      if (res.ok) {
+        useSimulationStore.getState().logWorldEvent(res.message);
+        set((state) => ({
+          playerGold: activeEconomyManager.getPlayerGold(),
+          economyRevision: state.economyRevision + 1,
+        }));
+      }
+      return { ok: res.ok, message: res.message };
+    },
   };
 });

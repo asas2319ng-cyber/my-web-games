@@ -9,6 +9,7 @@ import {
   Calendar,
   Clock,
   CloudSun,
+  Coins,
   Compass,
   Cpu,
   Database,
@@ -32,6 +33,7 @@ const LazyWorldMapOverview = lazy(() => import('@/ui/WorldMapOverview'));
 const LazyChronicleFeedModal = lazy(() => import('@/ui/ChronicleFeedModal'));
 const LazyNpcProfilePanel = lazy(() => import('@/ui/NpcProfilePanel'));
 const LazyDialogueModal = lazy(() => import('@/ui/DialogueModal'));
+const LazyEconomyPanel = lazy(() => import('@/ui/panels/EconomyPanel'));
 const LazySaveLoadModal = lazy(() => import('@/ui/SaveLoadModal'));
 
 const SEASON_STYLE: Record<Season, string> = {
@@ -69,6 +71,7 @@ export function App() {
   const unlockedWaystoneIds = useWorldStore((s) => s.unlockedWaystoneIds);
   const totalWaystones = useWorldStore((s) => s.world.waystones.length);
   const settlementCount = useWorldStore((s) => s.world.settlements.length);
+  const playerGold = useWorldStore((s) => s.playerGold);
   const deltaCount = useWorldStore((s) => s.deltaCount);
   const npcDeltaCount = useWorldStore((s) => s.npcDeltaCount);
   const statusBanner = useWorldStore((s) => s.statusBanner);
@@ -100,7 +103,7 @@ export function App() {
       {/* 100% Full-Screen Game Canvas */}
       <LocalExplorerCanvas touchMoveVectorRef={touchMoveVectorRef} />
 
-      {/* TOP-LEFT FLOATING HUD: Location + World Map + Chronicle/Feed + NPCs */}
+      {/* TOP-LEFT FLOATING HUD: Location + World Map + Economy + Chronicle/Feed + NPCs */}
       <section
         aria-label="Location and navigation controls"
         className="hud-top-left pointer-events-none fixed z-20 flex max-w-[calc(100vw-1.5rem)] flex-col items-start gap-2"
@@ -127,6 +130,16 @@ export function App() {
           >
             <MapIcon className="h-4 w-4 shrink-0 text-cyan-300" aria-hidden="true" />
             <span>World Map</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openModal('economy')}
+            data-testid="hud-economy-btn"
+            className="inline-flex min-h-11 min-w-11 cursor-pointer items-center gap-1.5 rounded-xl border border-yellow-400/50 bg-[#141020]/82 px-3 py-2 text-xs font-bold text-yellow-100 shadow-md backdrop-blur-md transition hover:bg-yellow-900/55 active:scale-95"
+          >
+            <Coins className="h-4 w-4 shrink-0 text-yellow-300" aria-hidden="true" />
+            <span>Economy · {playerGold.toLocaleString()}g</span>
           </button>
 
           <button
@@ -456,9 +469,21 @@ export function App() {
       </FloatingModal>
 
       <FloatingModal
+        open={activeModal === 'economy'}
+        title={`Continental Economy & Trade Ledger (${settlementCount} Markets)`}
+        subtitle="5-Stage Production Chains · Bounded Dynamic Prices · Real Shop Hours · Inter-City Caravans · Banks & Treasuries"
+        maxWidthClass="max-w-6xl"
+        onClose={closeModal}
+      >
+        <Suspense fallback={<ModalLoadingFallback />}>
+          <LazyEconomyPanel />
+        </Suspense>
+      </FloatingModal>
+
+      <FloatingModal
         open={activeModal === 'save_load'}
         title="Save & Load World (Schema v2)"
-        subtitle="IndexedDB delta-only storage with v1 migration and compact NPC deltas"
+        subtitle="IndexedDB delta-only storage with v1 migration and compact NPC & Economy deltas"
         maxWidthClass="max-w-2xl"
         onClose={closeModal}
       >

@@ -68,6 +68,7 @@ import {
   OtherNpcSocialContext,
   generateDialogueTurn,
 } from '@/simulation/dialogue/DialogueEngine';
+import { LiveSpecialtyQuote } from '@/simulation/economy/MarketSystem';
 
 const NPC_WALK_TILES_PER_REAL_SECOND = 2.6;
 const NPC_TRAVEL_TILES_PER_GAME_MINUTE = 0.85;
@@ -592,6 +593,7 @@ export class LodSimulationManager {
     readonly weather: string;
     readonly tomorrowWeather: string;
     readonly recentChronicleRumor?: string;
+    readonly liveMarketQuote?: LiveSpecialtyQuote | null;
     readonly rng: SeededRNG;
   }): {
     readonly turn: DialogueTurn;
@@ -638,6 +640,7 @@ export class LodSimulationManager {
         kingdomReputation: this.reputation.getKingdomReputation(),
         playerSocialTier: this.reputation.getPlayerSocialTier(),
         recentChronicleRumor: params.recentChronicleRumor,
+        liveMarketQuote: params.liveMarketQuote,
       },
       rng: params.rng,
     });
