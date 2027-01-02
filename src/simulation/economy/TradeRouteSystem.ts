@@ -88,8 +88,8 @@ export interface CompletedCaravanTrade {
 
 export interface CaravanInstance {
   readonly caravanId: string;
-  readonly merchantNpcId: NpcId;
-  readonly merchantName: string;
+  merchantNpcId: NpcId;
+  merchantName: string;
   readonly homeSettlementId: SettlementId;
   readonly seaCapable: boolean;
   currentSettlementId: SettlementId;
@@ -222,6 +222,52 @@ export class TradeRouteSystem {
 
   getTotalUnitsDeliveredAllTime(): number {
     return this.totalUnitsDeliveredAllTime;
+  }
+
+  /**
+   * Reassigns a caravan charter to a living successor merchant or retires the caravan cleanly
+   * when its CaravanMerchant passes away, preventing orphan merchantNpcId references.
+   */
+  handleMerchantDeathOrReplacement(
+    deceasedNpcId: NpcId,
+    replacementMerchant?: { readonly id: NpcId; readonly fullName: string } | null
+  ): void {
+    const caravan = this.caravanByNpcId.get(deceasedNpcId);
+    if (caravan === undefined) return;
+
+    this.caravanByNpcId.delete(deceasedNpcId);
+
+    if (
+      replacementMerchant !== undefined &&
+      replacementMerchant !== null &&
+      !this.caravanByNpcId.has(replacementMerchant.id)
+    ) {
+      caravan.merchantNpcId = replacementMerchant.id;
+      caravan.merchantName = replacementMerchant.fullName;
+      this.caravanByNpcId.set(replacementMerchant.id, caravan);
+      return;
+    }
+
+    // Look for any unchartered living CaravanMerchant in the world
+    const freeMerchant = this.population.allNpcs.find(
+      (n) =>
+        n.id !== deceasedNpcId &&
+        n.occupationId === 'CaravanMerchant' &&
+        n.lifeStage !== 'Infant' &&
+        n.lifeStage !== 'Child' &&
+        !this.caravanByNpcId.has(n.id)
+    );
+    if (freeMerchant !== undefined) {
+      caravan.merchantNpcId = freeMerchant.id;
+      caravan.merchantName = freeMerchant.fullName;
+      this.caravanByNpcId.set(freeMerchant.id, caravan);
+      return;
+    }
+
+    const idx = this.caravans.findIndex((c) => c.caravanId === caravan.caravanId);
+    if (idx >= 0) {
+      this.caravans.splice(idx, 1);
+    }
   }
 
   private getCachedRoute(

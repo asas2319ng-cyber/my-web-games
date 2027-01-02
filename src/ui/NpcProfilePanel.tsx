@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { KeyboardEvent, useId, useState } from 'react';
 import {
   Brain,
   Briefcase,
@@ -12,6 +12,7 @@ import {
   Route,
   Sparkles,
   Target,
+  Trees,
   UserRound,
   Users,
 } from 'lucide-react';
@@ -33,8 +34,17 @@ import {
 } from '@/simulation';
 import { useSimulationStore } from '@/app/store/useSimulationStore';
 import { useWorldStore } from '@/app/store/useWorldStore';
+import { FamilyTreePanel } from '@/ui/profiles/FamilyTreePanel';
 
-type ProfileTab = 'overview' | 'personality' | 'memories' | 'relationships';
+type ProfileTab = 'overview' | 'personality' | 'memories' | 'relationships' | 'family';
+
+const PROFILE_TAB_ORDER: readonly ProfileTab[] = [
+  'overview',
+  'personality',
+  'memories',
+  'relationships',
+  'family',
+];
 
 const LOD_TIER_BADGES: Record<0 | 1 | 2 | 3, { readonly label: string; readonly style: string }> = {
   0: { label: 'Tier 0 · Sight', style: 'border-emerald-400/50 bg-emerald-950/60 text-emerald-200' },
@@ -98,27 +108,31 @@ function GaugeBar(props: {
 
 export function NpcProfilePanel() {
   const [activeTab, setActiveTab] = useState<ProfileTab>('overview');
+  const tabIdPrefix = useId();
 
   const clock = useSimulationStore((s) => s.clock);
   const world = useWorldStore((s) => s.world);
   const selectedNpcId = useWorldStore((s) => s.selectedNpcId);
   const nearbyNpcs = useWorldStore((s) => s.nearbyNpcs);
   const populationRevision = useWorldStore((s) => s.populationRevision);
+  const familyRevision = useWorldStore((s) => s.familyRevision);
   const selectNpc = useWorldStore((s) => s.selectNpc);
   const openDialogueWithNpc = useWorldStore((s) => s.openDialogueWithNpc);
   const getNpcDetail = useWorldStore((s) => s.getNpcDetail);
   const getNpcPlayerRelationship = useWorldStore((s) => s.getNpcPlayerRelationship);
   const getNpcSocialCircle = useWorldStore((s) => s.getNpcSocialCircle);
   const getCurrentReputationSummary = useWorldStore((s) => s.getCurrentReputationSummary);
+  const getFamilyTreeSnapshot = useWorldStore((s) => s.getFamilyTreeSnapshot);
 
   void populationRevision;
+  void familyRevision;
   const npc = selectedNpcId !== null ? getNpcDetail(selectedNpcId) : nearbyNpcs[0];
 
   if (npc === undefined) {
     return (
       <div className="rounded-xl border border-amber-900/40 bg-[#151120]/85 p-4 text-xs text-amber-200/75">
         Walk near a settlement or tap an NPC on the map to inspect their personality, memories,
-        relationships, and talk to them.
+        relationships, family tree, and talk to them.
       </div>
     );
   }
@@ -133,6 +147,7 @@ export function NpcProfilePanel() {
   const playerRel = getNpcPlayerRelationship(npc.id);
   const socialCircle = getNpcSocialCircle(npc.id);
   const repSummary = getCurrentReputationSummary();
+  const familySnapshot = getFamilyTreeSnapshot(npc.id);
   const voice = resolveNpcVoiceProfile({
     npcId: npc.id,
     raceId: npc.raceId,
@@ -157,11 +172,29 @@ export function NpcProfilePanel() {
       ? world.settlementById.get(npc.travelRoute.destinationSettlementId)?.name ?? 'Next Town'
       : null;
 
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, current: ProfileTab) => {
+    const idx = PROFILE_TAB_ORDER.indexOf(current);
+    let nextIdx: number | null = null;
+    if (event.key === 'ArrowRight') nextIdx = (idx + 1) % PROFILE_TAB_ORDER.length;
+    else if (event.key === 'ArrowLeft') {
+      nextIdx = (idx - 1 + PROFILE_TAB_ORDER.length) % PROFILE_TAB_ORDER.length;
+    } else if (event.key === 'Home') nextIdx = 0;
+    else if (event.key === 'End') nextIdx = PROFILE_TAB_ORDER.length - 1;
+
+    if (nextIdx !== null) {
+      event.preventDefault();
+      const nextTab = PROFILE_TAB_ORDER[nextIdx]!;
+      setActiveTab(nextTab);
+      const targetEl = document.getElementById(`${tabIdPrefix}-tab-${nextTab}`);
+      targetEl?.focus();
+    }
+  };
+
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-12" data-testid="npc-profile-panel">
-      {/* Left Column: Selected NPC Inspector & Phase 3 Tabs */}
+      {/* Left Column: Selected NPC Inspector & Profile Tabs */}
       <div className="flex flex-col gap-3 lg:col-span-8">
-        {/* Identity Header Card + Test Talk CTA */}
+        {/* Identity Header Card + Test Talk & Family Tree CTAs */}
         <div className="rounded-xl border border-amber-600/45 bg-[#141020] p-3.5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex items-start gap-3">
@@ -216,15 +249,29 @@ export function NpcProfilePanel() {
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => openDialogueWithNpc(npc.id)}
-              data-testid="npc-test-talk-btn"
-              className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-xl border border-emerald-400/60 bg-emerald-600/30 px-4 py-2 text-xs font-bold text-emerald-100 transition hover:bg-emerald-600/45 active:scale-[0.98]"
-            >
-              <MessageSquare className="h-4 w-4" aria-hidden="true" />
-              <span>Test Talk</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {familySnapshot !== null && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('family')}
+                  data-testid="npc-open-family-tree-btn"
+                  className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-xl border border-amber-400/55 bg-amber-500/15 px-3 py-2 text-xs font-bold text-amber-100 transition hover:bg-amber-500/30 active:scale-[0.98]"
+                >
+                  <Trees className="h-4 w-4 text-emerald-300" aria-hidden="true" />
+                  <span>House {familySnapshot.dynasty.surname}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => openDialogueWithNpc(npc.id)}
+                data-testid="npc-test-talk-btn"
+                className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-xl border border-emerald-400/60 bg-emerald-600/30 px-4 py-2 text-xs font-bold text-emerald-100 transition hover:bg-emerald-600/45 active:scale-[0.98]"
+              >
+                <MessageSquare className="h-4 w-4" aria-hidden="true" />
+                <span>Test Talk</span>
+              </button>
+            </div>
           </div>
 
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-amber-900/40 pt-2 text-[11px] text-amber-200/75">
@@ -240,36 +287,52 @@ export function NpcProfilePanel() {
           </div>
         </div>
 
-        {/* Phase 3 Tab Bar */}
+        {/* Single-Row Accessible Tab Bar */}
         <div
           role="tablist"
           aria-label="NPC Profile Sections"
-          className="grid grid-cols-2 gap-1.5 sm:grid-cols-4"
+          className="flex flex-nowrap gap-1.5 overflow-x-auto pb-1"
         >
           {(
             [
               { id: 'overview', label: 'Overview & AI' },
-              { id: 'personality', label: 'Personality & Tastes' },
-              { id: 'memories', label: `Memories (${npc.memory.shortTerm.length + npc.memory.longTerm.length})` },
+              { id: 'personality', label: 'Personality' },
+              {
+                id: 'memories',
+                label: `Memories (${npc.memory.shortTerm.length + npc.memory.longTerm.length})`,
+              },
               { id: 'relationships', label: 'Relationships' },
+              {
+                id: 'family',
+                label:
+                  familySnapshot !== null
+                    ? `Family Tree (${familySnapshot.dynasty.generationCount}G)`
+                    : 'Family Tree',
+              },
             ] as const
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === tab.id}
-              onClick={() => setActiveTab(tab.id)}
-              data-testid={`npc-tab-${tab.id}`}
-              className={`inline-flex min-h-11 cursor-pointer items-center justify-center rounded-xl border px-2.5 py-2 text-xs font-bold ${
-                activeTab === tab.id
-                  ? 'border-amber-400/80 bg-amber-500/25 text-amber-50 shadow-sm'
-                  : 'border-amber-900/40 bg-[#141020] text-amber-200/70 hover:bg-amber-500/10'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+          ).map((tab) => {
+            const isSelected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                id={`${tabIdPrefix}-tab-${tab.id}`}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                tabIndex={isSelected ? 0 : -1}
+                onClick={() => setActiveTab(tab.id)}
+                onKeyDown={(e) => handleTabKeyDown(e, tab.id)}
+                data-testid={`npc-tab-${tab.id}`}
+                className={`relative inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                  isSelected
+                    ? 'border-amber-400/80 bg-amber-500/25 text-amber-50 shadow-sm after:absolute after:inset-x-2 after:bottom-0 after:border-b-2 after:border-amber-300'
+                    : 'border-amber-900/40 bg-[#141020] text-amber-200/70 hover:bg-amber-500/10'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
         </div>
 
         {/* Tab 1: Overview, Utility AI Decision, Needs & Routine */}
@@ -688,6 +751,17 @@ export function NpcProfilePanel() {
                 ))}
               </div>
             </div>
+          </div>
+        )}
+
+        {/* Tab 5: Multi-Generation Family Tree, Inherited Traits, Education & Estates */}
+        {activeTab === 'family' && (
+          <div
+            role="tabpanel"
+            aria-labelledby={`${tabIdPrefix}-tab-family`}
+            data-testid="npc-family-pane"
+          >
+            <FamilyTreePanel npcId={npc.id} />
           </div>
         )}
       </div>

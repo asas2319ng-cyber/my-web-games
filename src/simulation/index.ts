@@ -12,3 +12,4 @@ export * from '@/simulation/navigation/AStarPathfinder';
 export * from '@/simulation/navigation/HierarchicalPathfinder';
 export * from '@/simulation/lod/LodSimulationManager';
 export * from '@/simulation/economy';
+export * from '@/simulation/family';

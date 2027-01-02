@@ -578,3 +578,347 @@ export function generateWorldPopulation(world: MacroWorld): PopulationWorldState
     worldOccupationCounts,
   };
 }
+
+function rebuildSettlementRosterSummary(
+  settlementId: SettlementId,
+  npcIds: readonly NpcId[],
+  npcById: ReadonlyMap<NpcId, NpcRosterDescriptor>
+): SettlementRosterSummary {
+  const raceCounts = createEmptyRaceCounts();
+  const occupationCounts: Partial<Record<OccupationId, number>> = {};
+  let elderNpcId: NpcId | undefined;
+  let innkeeperNpcId: NpcId | undefined;
+  let guildReceptionistNpcId: NpcId | undefined;
+
+  for (const id of npcIds) {
+    const npc = npcById.get(id);
+    if (npc === undefined) continue;
+    raceCounts[npc.raceId] += 1;
+    occupationCounts[npc.occupationId] = (occupationCounts[npc.occupationId] ?? 0) + 1;
+    if (npc.occupationId === 'VillageElder' && elderNpcId === undefined) {
+      elderNpcId = id;
+    } else if (npc.occupationId === 'Innkeeper' && innkeeperNpcId === undefined) {
+      innkeeperNpcId = id;
+    } else if (npc.occupationId === 'GuildReceptionist' && guildReceptionistNpcId === undefined) {
+      guildReceptionistNpcId = id;
+    }
+  }
+
+  return {
+    settlementId,
+    npcIds: [...npcIds],
+    elderNpcId,
+    innkeeperNpcId,
+    guildReceptionistNpcId,
+    raceCounts,
+    occupationCounts,
+  };
+}
+
+/**
+ * Creates a full NpcRosterDescriptor for newly born infants or immigrating pioneer settlers.
+ */
+export function createLifecycleNpcDescriptor(params: {
+  readonly npcId: NpcId;
+  readonly givenName: string;
+  readonly familyName: string;
+  readonly fullName: string;
+  readonly raceId: RaceId;
+  readonly ageYears: number;
+  readonly birthday: { readonly day: number; readonly season: (typeof SEASONS)[number] };
+  readonly occupationId: OccupationId;
+  readonly socialTierOverride?: 1 | 2 | 3 | 4 | 5 | 6 | 7;
+  readonly settlement: SettlementNode;
+  readonly world: MacroWorld;
+  readonly homeLocationId?: LocationId;
+  readonly workplaceLocationId?: LocationId;
+  readonly personalityOverride?: NpcRosterDescriptor['personality'];
+  readonly rng: SeededRNG;
+}): NpcRosterDescriptor {
+  const {
+    npcId,
+    givenName,
+    familyName,
+    fullName,
+    raceId,
+    ageYears,
+    birthday,
+    occupationId,
+    settlement,
+    world,
+    rng,
+  } = params;
+  const occDef = OCCUPATION_DEFINITIONS[occupationId];
+  const resolvedStage = resolveLifeStage(raceId, ageYears);
+  const isChildOrInfant = resolvedStage === 'Infant' || resolvedStage === 'Child';
+  const socialTier = params.socialTierOverride ?? occDef.socialTier;
+
+  const homeLocation =
+    (params.homeLocationId !== undefined
+      ? settlement.locations.find((l) => l.id === params.homeLocationId)
+      : undefined) ?? resolveHomeLocation(settlement, occupationId, rng);
+
+  const workplaceLocation =
+    (params.workplaceLocationId !== undefined
+      ? settlement.locations.find((l) => l.id === params.workplaceLocationId)
+      : undefined) ?? resolveWorkplaceLocation(settlement, occupationId, rng);
+
+  const shift: ShiftType =
+    occDef.supportsNightShift && !isChildOrInfant && rng.nextFloat() < 0.3 ? 'night' : 'day';
+
+  const appearance = generateNpcAppearance({
+    raceId,
+    socialTier,
+    outfitPrimary: occDef.outfit.primary,
+    outfitSecondary: occDef.outfit.secondary,
+    outfitAccent: occDef.outfit.accent,
+    headgear: isChildOrInfant ? 'none' : occDef.outfit.headgear,
+    rng,
+  });
+
+  const slots = getScheduleSlotsForNpc(occupationId, shift, isChildOrInfant);
+  const morningSlot = slots[0] ?? {
+    startMinute: DAY_START_MINUTE,
+    endMinute: 480,
+    activity: 'waking' as const,
+    targetZone: 'home' as const,
+    label: 'Morning Routine',
+  };
+
+  const stationOffset = computeStationOffset(rng.nextInt(0, 9), rng);
+  const initialPos = pickInitialTileForLocation(
+    homeLocation,
+    settlement.center,
+    stationOffset,
+    world.widthTiles,
+    world.heightTiles
+  );
+
+  const mindRng = rng.fork(`lifecycle-mind:${npcId}`);
+  const regionName = world.regionById.get(settlement.regionId)?.name ?? 'Greenvale Heartland';
+  const personality =
+    params.personalityOverride ??
+    generateNpcPersonality(raceId, occupationId, resolvedStage, mindRng);
+  const tastes = generateNpcTastes(raceId, occupationId, personality, mindRng);
+  const emotions = createInitialEmotionState(personality, mindRng);
+  const goals = generateNpcPersonalGoals(
+    occupationId,
+    personality,
+    resolvedStage,
+    settlement.name,
+    mindRng
+  );
+  const memory = createInitialNpcMemoryBank({
+    npcId,
+    raceId,
+    occupationId,
+    settlementName: settlement.name,
+    regionName,
+    rng: mindRng,
+  });
+
+  return {
+    id: npcId,
+    givenName,
+    familyName,
+    fullName,
+    raceId,
+    ageYears,
+    lifeStage: resolvedStage,
+    birthday,
+    occupationId,
+    socialTier,
+    shift,
+    settlementRoleTitle: resolveRoleTitle(occupationId, settlement.name, shift, resolvedStage),
+    homeSettlementId: settlement.id,
+    homeLocationId: homeLocation.id,
+    workplaceLocationId: workplaceLocation.id,
+    stationOffset,
+    currentSettlementId: settlement.id,
+    currentLocationId: homeLocation.id,
+    tilePosition: initialPos,
+    equipment: isChildOrInfant ? ['Wooden Toy'] : occDef.equipment,
+    appearance,
+    needs: {
+      energy: 95,
+      hunger: 92,
+      social: 85,
+      mood: 90,
+    },
+    personality,
+    tastes,
+    emotions,
+    goals,
+    memory,
+    currentActivity: morningSlot.activity,
+    currentScheduleLabel: morningSlot.label,
+    currentUtilityAction:
+      morningSlot.activity === 'sleeping'
+        ? 'sleep_night'
+        : morningSlot.activity === 'patrolling'
+          ? 'patrol_guard'
+          : 'work_duty',
+    currentUtilityActionStartMinute: DAY_START_MINUTE,
+    currentUtilityReason: `Morning routine: ${morningSlot.label}`,
+    currentUtilityScore: 0.75,
+    isDeltaDirty: true,
+    lodTier: 3,
+    travelRoute: null,
+    lastSimulatedMinute: DAY_START_MINUTE,
+    lastUpdatedDay: 0,
+  };
+}
+
+/**
+ * Atomically registers a newborn or immigrating NPC into PopulationWorldState.
+ */
+export function registerNpcInPopulation(
+  population: PopulationWorldState,
+  npc: NpcRosterDescriptor
+): void {
+  const allNpcs = population.allNpcs as NpcRosterDescriptor[];
+  const npcById = population.npcById as Map<NpcId, NpcRosterDescriptor>;
+  const rosterBySettlement = population.rosterBySettlement as Map<
+    SettlementId,
+    SettlementRosterSummary
+  >;
+  const travelerNpcIds = population.travelerNpcIds as NpcId[];
+  const worldRaceCounts = population.worldRaceCounts as Record<RaceId, number>;
+  const worldOccupationCounts = population.worldOccupationCounts as Record<OccupationId, number>;
+
+  if (npcById.has(npc.id)) return;
+
+  allNpcs.push(npc);
+  npcById.set(npc.id, npc);
+  worldRaceCounts[npc.raceId] = (worldRaceCounts[npc.raceId] ?? 0) + 1;
+  worldOccupationCounts[npc.occupationId] =
+    (worldOccupationCounts[npc.occupationId] ?? 0) + 1;
+
+  const isChildOrInfant = npc.lifeStage === 'Infant' || npc.lifeStage === 'Child';
+  if (
+    OCCUPATION_DEFINITIONS[npc.occupationId].isInterSettlementTraveler &&
+    !isChildOrInfant &&
+    !travelerNpcIds.includes(npc.id)
+  ) {
+    travelerNpcIds.push(npc.id);
+  }
+
+  const existingRoster = rosterBySettlement.get(npc.homeSettlementId);
+  const nextIds = existingRoster !== undefined ? [...existingRoster.npcIds, npc.id] : [npc.id];
+  rosterBySettlement.set(
+    npc.homeSettlementId,
+    rebuildSettlementRosterSummary(npc.homeSettlementId, nextIds, npcById)
+  );
+}
+
+/**
+ * Atomically removes a deceased NPC from PopulationWorldState so zero orphan roster references remain.
+ */
+export function unregisterNpcFromPopulation(
+  population: PopulationWorldState,
+  npcId: NpcId
+): NpcRosterDescriptor | null {
+  const allNpcs = population.allNpcs as NpcRosterDescriptor[];
+  const npcById = population.npcById as Map<NpcId, NpcRosterDescriptor>;
+  const rosterBySettlement = population.rosterBySettlement as Map<
+    SettlementId,
+    SettlementRosterSummary
+  >;
+  const travelerNpcIds = population.travelerNpcIds as NpcId[];
+  const worldRaceCounts = population.worldRaceCounts as Record<RaceId, number>;
+  const worldOccupationCounts = population.worldOccupationCounts as Record<OccupationId, number>;
+
+  const npc = npcById.get(npcId);
+  if (npc === undefined) return null;
+
+  npcById.delete(npcId);
+
+  const allIdx = allNpcs.findIndex((item) => item.id === npcId);
+  if (allIdx >= 0) {
+    allNpcs.splice(allIdx, 1);
+  }
+
+  const travIdx = travelerNpcIds.indexOf(npcId);
+  if (travIdx >= 0) {
+    travelerNpcIds.splice(travIdx, 1);
+  }
+
+  worldRaceCounts[npc.raceId] = Math.max(0, (worldRaceCounts[npc.raceId] ?? 1) - 1);
+  worldOccupationCounts[npc.occupationId] = Math.max(
+    0,
+    (worldOccupationCounts[npc.occupationId] ?? 1) - 1
+  );
+
+  const existingRoster = rosterBySettlement.get(npc.homeSettlementId);
+  if (existingRoster !== undefined) {
+    const filteredIds = existingRoster.npcIds.filter((id) => id !== npcId);
+    rosterBySettlement.set(
+      npc.homeSettlementId,
+      rebuildSettlementRosterSummary(npc.homeSettlementId, filteredIds, npcById)
+    );
+  }
+
+  return npc;
+}
+
+/**
+ * Atomically transitions an NPC's occupation (e.g. graduation from Youth to Adult trade, or noble office succession).
+ */
+export function updateNpcOccupationInPopulation(params: {
+  readonly population: PopulationWorldState;
+  readonly npc: NpcRosterDescriptor;
+  readonly newOccupationId: OccupationId;
+  readonly settlement: SettlementNode;
+  readonly newSocialTier?: 1 | 2 | 3 | 4 | 5 | 6 | 7;
+  readonly newRoleTitle?: string;
+  readonly rng: SeededRNG;
+}): void {
+  const { population, npc, newOccupationId, settlement, rng } = params;
+  const npcById = population.npcById as Map<NpcId, NpcRosterDescriptor>;
+  const rosterBySettlement = population.rosterBySettlement as Map<
+    SettlementId,
+    SettlementRosterSummary
+  >;
+  const travelerNpcIds = population.travelerNpcIds as NpcId[];
+  const worldOccupationCounts = population.worldOccupationCounts as Record<OccupationId, number>;
+
+  const prevOcc = npc.occupationId;
+  worldOccupationCounts[prevOcc] = Math.max(0, (worldOccupationCounts[prevOcc] ?? 1) - 1);
+  worldOccupationCounts[newOccupationId] = (worldOccupationCounts[newOccupationId] ?? 0) + 1;
+
+  const occDef = OCCUPATION_DEFINITIONS[newOccupationId];
+  const isChildOrInfant = npc.lifeStage === 'Infant' || npc.lifeStage === 'Child';
+  const workplace = resolveWorkplaceLocation(settlement, newOccupationId, rng);
+
+  npc.occupationId = newOccupationId;
+  npc.socialTier = params.newSocialTier ?? Math.max(npc.socialTier, occDef.socialTier) as NpcRosterDescriptor['socialTier'];
+  npc.workplaceLocationId = workplace.id;
+  npc.equipment = isChildOrInfant ? ['Wooden Toy'] : occDef.equipment;
+  npc.settlementRoleTitle =
+    params.newRoleTitle ??
+    resolveRoleTitle(newOccupationId, settlement.name, npc.shift, npc.lifeStage);
+  npc.appearance = {
+    ...npc.appearance,
+    outfitPrimary: occDef.outfit.primary,
+    outfitSecondary: occDef.outfit.secondary,
+    outfitAccent: occDef.outfit.accent,
+    headgear: isChildOrInfant ? 'none' : occDef.outfit.headgear,
+  };
+  npc.isDeltaDirty = true;
+
+  const travIdx = travelerNpcIds.indexOf(npc.id);
+  if (occDef.isInterSettlementTraveler && !isChildOrInfant) {
+    if (travIdx === -1) travelerNpcIds.push(npc.id);
+  } else if (travIdx >= 0) {
+    travelerNpcIds.splice(travIdx, 1);
+    npc.travelRoute = null;
+  }
+
+  const existingRoster = rosterBySettlement.get(npc.homeSettlementId);
+  if (existingRoster !== undefined) {
+    rosterBySettlement.set(
+      npc.homeSettlementId,
+      rebuildSettlementRosterSummary(npc.homeSettlementId, existingRoster.npcIds, npcById)
+    );
+  }
+}

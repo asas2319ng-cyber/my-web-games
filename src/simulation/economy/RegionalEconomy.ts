@@ -38,9 +38,9 @@ export interface BusinessEntity {
   readonly settlementId: SettlementId;
   readonly settlementName: string;
   readonly kind: BusinessKind;
-  readonly ownerKind: 'npc' | 'player';
-  readonly ownerNpcId?: NpcId;
-  readonly ownerName: string;
+  ownerKind: 'npc' | 'player';
+  ownerNpcId?: NpcId;
+  ownerName: string;
   readonly employeeNpcIds: NpcId[];
   capitalGold: number;
   stockValueGold: number;
@@ -219,6 +219,110 @@ export class RegionalEconomy {
 
   getAllBusinesses(): readonly BusinessEntity[] {
     return Array.from(this.businesses.values());
+  }
+
+  getBusinessById(businessId: string): BusinessEntity | undefined {
+    return this.businesses.get(businessId);
+  }
+
+  getBusinessesOwnedByNpc(npcId: NpcId): readonly BusinessEntity[] {
+    return Array.from(this.businesses.values()).filter(
+      (b) => b.ownerKind === 'npc' && b.ownerNpcId === npcId
+    );
+  }
+
+  creditSettlementTreasury(settlementId: SettlementId, amountGold: number): void {
+    const treasury = this.treasuries.get(settlementId);
+    if (treasury === undefined || !Number.isFinite(amountGold) || amountGold <= 0) {
+      return;
+    }
+    treasury.treasuryGold = Math.round(
+      clampFinite(
+        treasury.treasuryGold + amountGold,
+        MIN_TREASURY_GOLD,
+        MAX_TREASURY_GOLD,
+        treasury.treasuryGold
+      )
+    );
+  }
+
+  /**
+   * Transfers NPC-owned businesses to an heir (or promotes a living local employee/resident)
+   * and removes the deceased NPC from all employee rosters so zero orphan NpcIds exist.
+   */
+  handleNpcDeathAndBusinessInheritance(params: {
+    readonly deceasedNpcId: NpcId;
+    readonly heirNpc?: { readonly id: NpcId; readonly fullName: string } | null;
+    readonly playerIsHeir?: boolean;
+  }): readonly string[] {
+    const { deceasedNpcId, heirNpc, playerIsHeir } = params;
+    const transferredIds: string[] = [];
+
+    for (const [bizId, biz] of Array.from(this.businesses.entries())) {
+      const empIdx = biz.employeeNpcIds.indexOf(deceasedNpcId);
+      if (empIdx >= 0) {
+        biz.employeeNpcIds.splice(empIdx, 1);
+      }
+
+      if (biz.ownerKind === 'npc' && biz.ownerNpcId === deceasedNpcId) {
+        if (playerIsHeir === true) {
+          biz.ownerKind = 'player';
+          delete biz.ownerNpcId;
+          biz.ownerName = 'Player Heir';
+          transferredIds.push(bizId);
+          continue;
+        }
+
+        if (heirNpc !== undefined && heirNpc !== null && heirNpc.id !== deceasedNpcId) {
+          const heirEmpIdx = biz.employeeNpcIds.indexOf(heirNpc.id);
+          if (heirEmpIdx >= 0) {
+            biz.employeeNpcIds.splice(heirEmpIdx, 1);
+          }
+          biz.ownerNpcId = heirNpc.id;
+          biz.ownerName = heirNpc.fullName;
+          transferredIds.push(bizId);
+          continue;
+        }
+
+        // Fallback 1: promote senior living employee
+        const promotedId = biz.employeeNpcIds.find((id) => this.population.npcById.has(id));
+        if (promotedId !== undefined) {
+          const promoted = this.population.npcById.get(promotedId)!;
+          const pIdx = biz.employeeNpcIds.indexOf(promotedId);
+          if (pIdx >= 0) biz.employeeNpcIds.splice(pIdx, 1);
+          biz.ownerNpcId = promoted.id;
+          biz.ownerName = promoted.fullName;
+          continue;
+        }
+
+        // Fallback 2: assign an adult local resident so town shop remains active without dead owner
+        const roster = this.population.rosterBySettlement.get(biz.settlementId);
+        const successorId = roster?.npcIds.find((id) => {
+          if (id === deceasedNpcId) return false;
+          const candidate = this.population.npcById.get(id);
+          return (
+            candidate !== undefined &&
+            candidate.lifeStage !== 'Infant' &&
+            candidate.lifeStage !== 'Child'
+          );
+        });
+        if (successorId !== undefined) {
+          const successor = this.population.npcById.get(successorId)!;
+          biz.ownerNpcId = successor.id;
+          biz.ownerName = successor.fullName;
+        } else {
+          // Dissolve business cleanly if settlement has zero adult successors
+          this.businesses.delete(bizId);
+          const sList = this.businessesBySettlement.get(biz.settlementId);
+          if (sList !== undefined) {
+            const idx = sList.findIndex((item) => item.id === bizId);
+            if (idx >= 0) sList.splice(idx, 1);
+          }
+        }
+      }
+    }
+
+    return transferredIds;
   }
 
   getPlayerBusinesses(): readonly BusinessEntity[] {

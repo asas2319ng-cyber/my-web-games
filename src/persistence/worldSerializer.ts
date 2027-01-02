@@ -1,6 +1,7 @@
 import { DBSchema, IDBPDatabase, openDB } from 'idb';
 import { ClockState } from '@/core';
 import { EconomySaveDelta } from '@/data/schemas/economySchema';
+import { FamilySaveDelta } from '@/data/schemas/familySchema';
 import { NpcSaveDelta, ReputationSaveState } from '@/data/schemas/npcPhase3Schema';
 import {
   AnyWorldSavePayloadSchema,
@@ -86,6 +87,7 @@ export function serializeWorldState(params: {
   readonly reputationDelta?: ReputationSaveState;
   readonly clockState?: ClockState;
   readonly economyDelta?: EconomySaveDelta;
+  readonly familyDelta?: FamilySaveDelta;
   readonly savedAtIso?: string;
 }): WorldSavePayload {
   const payload: WorldSavePayload = {
@@ -103,6 +105,7 @@ export function serializeWorldState(params: {
     ...(params.reputationDelta !== undefined ? { reputationDelta: params.reputationDelta } : {}),
     ...(params.clockState !== undefined ? { clockState: params.clockState } : {}),
     ...(params.economyDelta !== undefined ? { economyDelta: params.economyDelta } : {}),
+    ...(params.familyDelta !== undefined ? { familyDelta: params.familyDelta } : {}),
   };
 
   WorldSavePayloadSchema.parse(payload);

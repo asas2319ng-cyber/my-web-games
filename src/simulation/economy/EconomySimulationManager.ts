@@ -99,6 +99,12 @@ export class EconomySimulationManager {
     return this.playerGold;
   }
 
+  creditPlayerGold(amountGold: number): void {
+    const clean = Math.round(amountGold);
+    if (!Number.isFinite(clean) || clean <= 0) return;
+    this.playerGold = Math.min(100_000_000, this.playerGold + clean);
+  }
+
   getPlayerSatchel(): readonly PlayerSatchelSlot[] {
     return this.playerSatchel;
   }

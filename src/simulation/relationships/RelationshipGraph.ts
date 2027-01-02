@@ -466,4 +466,98 @@ export class RelationshipGraph {
   getDirtyPlayerNpcIds(): readonly NpcId[] {
     return Array.from(this.dirtyPlayerNpcIds);
   }
+
+  getNpcToNpcEdge(fromNpcId: NpcId, toNpcId: NpcId): NpcRelationshipEdge {
+    const list = this.npcEdges.get(fromNpcId);
+    const found = list?.find((e) => e.targetId === toNpcId);
+    return found ?? createNeutralRelationshipEdge(toNpcId);
+  }
+
+  /**
+   * Updates bidirectional NPC <-> NPC relationship axes and structural tags (courtship, marriage, kinship, apprenticeship).
+   */
+  applyNpcToNpcInteraction(params: {
+    readonly npcAId: NpcId;
+    readonly npcBId: NpcId;
+    readonly delta: RelationshipDelta;
+    readonly tagsForA?: readonly RelationshipTag[];
+    readonly tagsForB?: readonly RelationshipTag[];
+    readonly removeTags?: readonly RelationshipTag[];
+    readonly currentTotalDay: number;
+  }): { readonly edgeAtoB: NpcRelationshipEdge; readonly edgeBtoA: NpcRelationshipEdge } {
+    const { npcAId, npcBId, delta, tagsForA, tagsForB, removeTags, currentTotalDay } = params;
+    const removeSet = new Set<RelationshipTag>(removeTags ?? []);
+
+    const upsertOneWay = (
+      fromId: NpcId,
+      toId: NpcId,
+      extraTags: readonly RelationshipTag[]
+    ): NpcRelationshipEdge => {
+      let list = this.npcEdges.get(fromId);
+      if (list === undefined) {
+        list = [];
+        this.npcEdges.set(fromId, list);
+      }
+      const existingIdx = list.findIndex((e) => e.targetId === toId);
+      const current = existingIdx >= 0 ? list[existingIdx]! : createNeutralRelationshipEdge(toId);
+      const mergedTags = Array.from(
+        new Set([
+          ...current.tags.filter((t) => !removeSet.has(t)),
+          ...(delta.addTags ?? []),
+          ...extraTags,
+        ])
+      );
+
+      const updated: NpcRelationshipEdge = {
+        targetId: toId,
+        friendship: clampSigned(current.friendship + (delta.friendship ?? 0)),
+        trust: clampSigned(current.trust + (delta.trust ?? 0)),
+        respect: clampSigned(current.respect + (delta.respect ?? 0)),
+        romance: clampUnsigned(current.romance + (delta.romance ?? 0)),
+        rivalry: clampUnsigned(current.rivalry + (delta.rivalry ?? 0)),
+        heartTier: 0,
+        tags: mergedTags,
+        lastInteractionDay: currentTotalDay,
+        interactionCount: current.interactionCount + 1,
+      };
+      updated.heartTier = computeHeartTier(updated);
+      updated.tags = Array.from(
+        new Set([
+          ...syncDerivedTags(updated).filter((t) => !removeSet.has(t)),
+          ...extraTags.filter((t) => !removeSet.has(t)),
+        ])
+      );
+
+      if (existingIdx >= 0) {
+        list[existingIdx] = updated;
+      } else {
+        list.push(updated);
+      }
+      return updated;
+    };
+
+    const edgeAtoB = upsertOneWay(npcAId, npcBId, tagsForA ?? []);
+    const edgeBtoA = upsertOneWay(npcBId, npcAId, tagsForB ?? []);
+    return { edgeAtoB, edgeBtoA };
+  }
+
+  /**
+   * Purges all active relationship edges referencing a deceased NPC so zero orphan targetIds remain.
+   */
+  removeDeceasedNpcReferences(deceasedNpcId: NpcId): void {
+    this.playerEdges.delete(deceasedNpcId);
+    this.dirtyPlayerNpcIds.delete(deceasedNpcId);
+    this.npcEdges.delete(deceasedNpcId);
+
+    for (const [ownerId, edges] of this.npcEdges.entries()) {
+      if (edges.some((e) => e.targetId === deceasedNpcId)) {
+        const filtered = edges.filter((e) => e.targetId !== deceasedNpcId);
+        if (filtered.length === 0) {
+          this.npcEdges.delete(ownerId);
+        } else {
+          this.npcEdges.set(ownerId, filtered);
+        }
+      }
+    }
+  }
 }

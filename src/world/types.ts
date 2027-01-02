@@ -10,6 +10,7 @@ import {
 } from '@/core';
 import type { NpcSaveDelta, ReputationSaveState } from '@/data/schemas/npcPhase3Schema';
 import type { EconomySaveDelta } from '@/data/schemas/economySchema';
+import type { FamilySaveDelta } from '@/data/schemas/familySchema';
 
 export const CHUNK_SIZE = 32;
 export const DEFAULT_WORLD_CHUNKS_X = 64; // 64 * 32 = 2048 tiles
@@ -371,4 +372,5 @@ export interface WorldSavePayload {
   readonly reputationDelta?: ReputationSaveState;
   readonly clockState?: ClockState;
   readonly economyDelta?: EconomySaveDelta;
+  readonly familyDelta?: FamilySaveDelta;
 }

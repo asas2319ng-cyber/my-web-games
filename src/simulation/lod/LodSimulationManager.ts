@@ -521,6 +521,26 @@ export class LodSimulationManager {
     return this.activeEntities.get(id);
   }
 
+  /**
+   * Immediately purges a deceased NPC from materialized active entities and LOD tier buckets.
+   */
+  retireDeceasedNpc(npcId: NpcId): void {
+    this.activeEntities.delete(npcId);
+    this.tier0Ids = this.tier0Ids.filter((id) => id !== npcId);
+    this.tier1Ids = this.tier1Ids.filter((id) => id !== npcId);
+    this.tier2Ids = this.tier2Ids.filter((id) => id !== npcId);
+    this.tier3Ids = this.tier3Ids.filter((id) => id !== npcId);
+    this.tier3TravelerIds = this.tier3TravelerIds.filter((id) => id !== npcId);
+  }
+
+  /**
+   * Re-classifies LOD rings after births, deaths, or pioneer arrivals.
+   */
+  resyncAfterDemographicChange(playerPosition?: TileCoord): void {
+    const pos = playerPosition ?? this.world.spawnPoint;
+    this.syncWithStreaming(this.streamManager.getStreamingMetrics(), pos, true);
+  }
+
   getSettlementRoster(settlementId: SettlementId): SettlementRosterSummary | undefined {
     return this.population.rosterBySettlement.get(settlementId);
   }

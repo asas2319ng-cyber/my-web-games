@@ -19,6 +19,8 @@ export type FactionId = Brand<string, 'FactionId'>;
 export type ContinentId = Brand<string, 'ContinentId'>;
 export type LocationId = Brand<string, 'LocationId'>;
 export type WaystoneId = Brand<string, 'WaystoneId'>;
+export type FamilyId = Brand<string, 'FamilyId'>;
+export type HouseholdId = Brand<string, 'HouseholdId'>;
 
 function createBrandedId<TBrand extends string>(
   raw: string,
@@ -50,3 +52,7 @@ export const createLocationId = (id: string): LocationId =>
   createBrandedId(id, 'LocationId');
 export const createWaystoneId = (id: string): WaystoneId =>
   createBrandedId(id, 'WaystoneId');
+export const createFamilyId = (id: string): FamilyId =>
+  createBrandedId(id, 'FamilyId');
+export const createHouseholdId = (id: string): HouseholdId =>
+  createBrandedId(id, 'HouseholdId');

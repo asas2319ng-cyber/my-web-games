@@ -27,12 +27,18 @@ import {
   DialogueTurn,
   EconomyActionFeedback,
   EconomySimulationManager,
+  FamilyManager,
+  FamilyMemberRecord,
+  FamilyTreeSnapshot,
   LodPerformanceTelemetry,
   LodSimulationManager,
   NpcRosterDescriptor,
   OtherNpcSocialContext,
   OvernightConsignmentOrder,
   OvernightEconomySummary,
+  OvernightFamilyReport,
+  PlayerCourtshipState,
+  PlayerProposalResult,
   PlayerSatchelSlot,
   RegionalEconomySummary,
   RenderableNpcSnapshot,
@@ -142,6 +148,32 @@ let activeEconomyManager: EconomySimulationManager = new EconomySimulationManage
   pathfinder: activeLodManager.roadPathfinder,
 });
 
+function createFamilyManager(
+  world: MacroWorld,
+  lodManager: LodSimulationManager,
+  economyManager: EconomySimulationManager
+): FamilyManager {
+  return new FamilyManager({
+    world,
+    population: lodManager.population,
+    relationships: lodManager.relationships,
+    regionalEconomy: economyManager.regional,
+    tradeRoutes: economyManager.tradeRoutes,
+    onPlayerInheritGold: (amountGold) => {
+      economyManager.creditPlayerGold(amountGold);
+    },
+    onNpcRetired: (npcId) => {
+      lodManager.retireDeceasedNpc(npcId);
+    },
+  });
+}
+
+let activeFamilyManager: FamilyManager = createFamilyManager(
+  activeWorld,
+  activeLodManager,
+  activeEconomyManager
+);
+
 const initialNearbyNpcs = activeLodManager.getNearbyNpcs(activeWorld.spawnPoint, 18);
 const initialSelectedNpcId: NpcId | null = initialNearbyNpcs[0]?.id ?? null;
 
@@ -181,6 +213,7 @@ export interface WorldExplorerState {
   readonly nearbyNpcs: readonly NpcRosterDescriptor[];
   readonly populationRevision: number;
   readonly economyRevision: number;
+  readonly familyRevision: number;
   readonly playerGold: number;
   readonly deltaCount: number;
   readonly npcDeltaCount: number;
@@ -243,6 +276,14 @@ export interface WorldExplorerState {
   readonly depositVaultItem: (settlementId: SettlementId, itemKey: string, quality: ItemQuality, quantity: number) => EconomyActionFeedback;
   readonly withdrawVaultItem: (settlementId: SettlementId, itemKey: string, quality: ItemQuality, quantity: number) => EconomyActionFeedback;
   readonly foundPlayerBusiness: (settlementId: SettlementId, name: string, kind: BusinessKind, initialCapitalGold: number) => EconomyActionFeedback;
+
+  // Phase 5 Family, Dynasty & Generational read-only snapshots & commands
+  readonly getFamilyTreeSnapshot: (npcId: NpcId) => FamilyTreeSnapshot | null;
+  readonly getNpcFamilyMember: (npcId: NpcId) => FamilyMemberRecord | undefined;
+  readonly getPlayerCourtshipState: () => Readonly<PlayerCourtshipState>;
+  readonly getLastOvernightFamilyReport: () => OvernightFamilyReport | null;
+  readonly beginCourtshipWithNpc: (npcId: NpcId) => PlayerProposalResult;
+  readonly proposeMarriageToNpc: (npcId: NpcId, playerSurname?: string) => PlayerProposalResult;
 }
 
 function findNearestSettlement(world: MacroWorld, pos: TileCoord): {
@@ -348,6 +389,50 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
   });
 
   simEngine.registerOvernightSystem({
+    id: 'family-overnight-pass',
+    priority: 25,
+    onOvernight: ({ transition, rng }) => {
+      const currentPos = get().playerPosition;
+      const report = activeFamilyManager.onOvernightPass(transition, rng);
+      activeLodManager.resyncAfterDemographicChange(currentPos);
+
+      const highlights: string[] = [];
+      if (report.marriagesCelebrated > 0) highlights.push(`${report.marriagesCelebrated} weddings`);
+      if (report.birthsDelivered > 0) highlights.push(`${report.birthsDelivered} births`);
+      if (report.graduationsCompleted > 0) {
+        highlights.push(`${report.graduationsCompleted} apprenticeships graduated`);
+      }
+      if (report.naturalDeaths > 0) {
+        highlights.push(
+          `${report.naturalDeaths} passings (${report.inheritancesExecuted} estates inherited)`
+        );
+      }
+      if (report.pioneersImmigrated > 0) {
+        highlights.push(`${report.pioneersImmigrated} pioneers arrived`);
+      }
+
+      const detail =
+        highlights.length > 0
+          ? highlights.join(' · ')
+          : `${report.educationLessonsTaught} lessons taught across ${report.activeHouseholdsCount} households`;
+
+      useSimulationStore
+        .getState()
+        .logSocialEvent(
+          `Overnight Family & Generations: ${detail} · ${report.livingPopulationCount.toLocaleString()} living residents.`
+        );
+
+      set((state) => ({
+        lodTelemetry: activeLodManager.getPerformanceTelemetry(),
+        nearbyNpcs: activeLodManager.getNearbyNpcs(state.playerPosition, 18),
+        playerGold: activeEconomyManager.getPlayerGold(),
+        populationRevision: state.populationRevision + 1,
+        familyRevision: state.familyRevision + 1,
+      }));
+    },
+  });
+
+  simEngine.registerOvernightSystem({
     id: 'economy-overnight-pass',
     priority: 30,
     onOvernight: ({ transition, rng }) => {
@@ -386,6 +471,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
     nearbyNpcs: initialNearbyNpcs,
     populationRevision: 0,
     economyRevision: 0,
+    familyRevision: 0,
     playerGold: activeEconomyManager.getPlayerGold(),
     deltaCount: 0,
     npcDeltaCount: 0,
@@ -796,6 +882,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       const reputationDelta = activeLodManager.reputation.exportSaveState();
       const clockState = getSimulationEngine().clock.getState();
       const economyDelta = activeEconomyManager.exportEconomyDelta();
+      const familyDelta = activeFamilyManager.exportFamilyDelta();
 
       const payload = serializeWorldState({
         slotId: DEFAULT_SAVE_SLOT,
@@ -807,6 +894,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
         reputationDelta,
         clockState,
         economyDelta,
+        familyDelta,
       });
 
       const res = await saveWorldToIndexedDB(payload);
@@ -816,7 +904,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       useSimulationStore
         .getState()
         .logWorldEvent(
-          `Saved World Schema v${WORLD_SAVE_SCHEMA_VERSION} to IndexedDB (${kb} KB · ${payload.unlockedWaystoneIds.length} Waystones · ${deltaCount} Chunk Deltas · ${npcDeltaCount} NPC Deltas · Economy synced).`
+          `Saved World Schema v${WORLD_SAVE_SCHEMA_VERSION} to IndexedDB (${kb} KB · ${payload.unlockedWaystoneIds.length} Waystones · ${deltaCount} Chunk Deltas · ${npcDeltaCount} NPC Deltas · Economy & Families synced).`
         );
 
       set({
@@ -866,8 +954,6 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
         loaded.npcDeltas,
         loaded.reputationDelta
       );
-      activeLodManager.syncWithStreaming(metrics, loaded.playerPosition, true);
-      const refreshedNearby = activeLodManager.getNearbyNpcs(loaded.playerPosition, 18);
 
       activeEconomyManager = new EconomySimulationManager({
         world: activeWorld,
@@ -876,6 +962,16 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       });
       activeEconomyManager.applyEconomyDelta(loaded.economyDelta);
 
+      activeFamilyManager = createFamilyManager(
+        activeWorld,
+        activeLodManager,
+        activeEconomyManager
+      );
+      activeFamilyManager.applyFamilyDelta(loaded.familyDelta);
+
+      activeLodManager.syncWithStreaming(metrics, loaded.playerPosition, true);
+      const refreshedNearby = activeLodManager.getNearbyNpcs(loaded.playerPosition, 18);
+
       if (loaded.clockState !== undefined) {
         useSimulationStore.getState().restoreClockState(loaded.clockState);
       }
@@ -883,7 +979,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       useSimulationStore
         .getState()
         .logWorldEvent(
-          `Restored Schema v${loaded.schemaVersion} world "${loaded.metadata.seed}" (${loaded.unlockedWaystoneIds.length} Waystones, ${Object.keys(loaded.chunkDeltas).length} Chunk Deltas, ${restoredNpcs} NPC Deltas, Economy restored).`
+          `Restored Schema v${loaded.schemaVersion} world "${loaded.metadata.seed}" (${loaded.unlockedWaystoneIds.length} Waystones, ${Object.keys(loaded.chunkDeltas).length} Chunk Deltas, ${restoredNpcs} NPC Deltas, Economy & Dynasties restored).`
         );
 
       set({
@@ -899,7 +995,8 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
         playerGold: activeEconomyManager.getPlayerGold(),
         populationRevision: get().populationRevision + 1,
         economyRevision: get().economyRevision + 1,
-        statusBanner: `Restored Schema v2 save (${restoredNpcs} NPC minds & Economy restored).`,
+        familyRevision: get().familyRevision + 1,
+        statusBanner: `Restored Schema v2 save (${restoredNpcs} NPC minds, Economy & Dynasties restored).`,
       });
     },
 
@@ -1133,6 +1230,42 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
         }));
       }
       return { ok: res.ok, message: res.message };
+    },
+
+    getFamilyTreeSnapshot: (npcId) => activeFamilyManager.getFamilyTreeSnapshot(npcId),
+
+    getNpcFamilyMember: (npcId) => activeFamilyManager.getMemberRecord(npcId),
+
+    getPlayerCourtshipState: () => activeFamilyManager.getPlayerCourtshipState(),
+
+    getLastOvernightFamilyReport: () => activeFamilyManager.getLastOvernightReport(),
+
+    beginCourtshipWithNpc: (npcId) => {
+      const clock = useSimulationStore.getState().clock;
+      const res = activeFamilyManager.beginCourtshipWithNpc(npcId, clock);
+      if (res.ok) {
+        useSimulationStore.getState().logSocialEvent(res.reason);
+        set((state) => ({
+          familyRevision: state.familyRevision + 1,
+          populationRevision: state.populationRevision + 1,
+          statusBanner: res.reason,
+        }));
+      }
+      return res;
+    },
+
+    proposeMarriageToNpc: (npcId, playerSurname = 'Wayfarer') => {
+      const clock = useSimulationStore.getState().clock;
+      const res = activeFamilyManager.proposeMarriageToNpc(npcId, clock, playerSurname);
+      if (res.ok) {
+        useSimulationStore.getState().logSocialEvent(res.reason);
+        set((state) => ({
+          familyRevision: state.familyRevision + 1,
+          populationRevision: state.populationRevision + 1,
+          statusBanner: res.reason,
+        }));
+      }
+      return res;
     },
   };
 });

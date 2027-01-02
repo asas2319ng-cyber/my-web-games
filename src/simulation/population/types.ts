@@ -1,4 +1,4 @@
-import { LocationId, NpcId, Season, SettlementId } from '@/core';
+import { FamilyId, HouseholdId, LocationId, NpcId, Season, SettlementId } from '@/core';
 import { LifeStage, NpcAppearance, RaceId } from '@/data/definitions/races';
 import {
   NpcActivity,
@@ -51,25 +51,25 @@ export interface NpcTravelRoute {
 export interface NpcRosterDescriptor {
   readonly id: NpcId;
   readonly givenName: string;
-  readonly familyName: string;
-  readonly fullName: string;
+  familyName: string;
+  fullName: string;
   readonly raceId: RaceId;
   ageYears: number;
   lifeStage: LifeStage;
   readonly birthday: NpcBirthday;
-  readonly occupationId: OccupationId;
-  readonly socialTier: 1 | 2 | 3 | 4 | 5 | 6 | 7;
-  readonly shift: ShiftType;
-  readonly settlementRoleTitle: string;
-  readonly homeSettlementId: SettlementId;
-  readonly homeLocationId: LocationId;
-  readonly workplaceLocationId: LocationId;
+  occupationId: OccupationId;
+  socialTier: 1 | 2 | 3 | 4 | 5 | 6 | 7;
+  shift: ShiftType;
+  settlementRoleTitle: string;
+  homeSettlementId: SettlementId;
+  homeLocationId: LocationId;
+  workplaceLocationId: LocationId;
   readonly stationOffset: TileCoord;
   currentSettlementId: SettlementId;
   currentLocationId: LocationId;
   tilePosition: { x: number; y: number };
-  readonly equipment: readonly string[];
-  readonly appearance: NpcAppearance;
+  equipment: readonly string[];
+  appearance: NpcAppearance;
   needs: NpcNeeds;
   readonly personality: NpcPersonality;
   readonly tastes: NpcTastes;
@@ -87,6 +87,8 @@ export interface NpcRosterDescriptor {
   travelRoute: NpcTravelRoute | null;
   lastSimulatedMinute: number;
   lastUpdatedDay: number;
+  familyId?: FamilyId;
+  householdId?: HouseholdId;
 }
 
 /**

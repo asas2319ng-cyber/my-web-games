@@ -446,8 +446,8 @@ export function App() {
 
       <FloatingModal
         open={activeModal === 'npc_profile'}
-        title="Residents & NPC Profile"
-        subtitle="Inspect Utility AI, 7D Personality, Tastes, Two-Tier Memories & Relationships — or start a Multi-Turn conversation"
+        title="Residents, NPC Profile & Family Tree"
+        subtitle="Inspect Utility AI, Personality, Memories, Relationships & Multi-Generation Family Trees — or start a Multi-Turn conversation"
         maxWidthClass="max-w-5xl"
         onClose={closeModal}
       >
