@@ -16,6 +16,9 @@ export type GuildId = Brand<string, 'GuildId'>;
 export type QuestId = Brand<string, 'QuestId'>;
 export type AnimalId = Brand<string, 'AnimalId'>;
 export type FactionId = Brand<string, 'FactionId'>;
+export type ContinentId = Brand<string, 'ContinentId'>;
+export type LocationId = Brand<string, 'LocationId'>;
+export type WaystoneId = Brand<string, 'WaystoneId'>;
 
 function createBrandedId<TBrand extends string>(
   raw: string,
@@ -41,3 +44,9 @@ export const createGuildId = (id: string): GuildId => createBrandedId(id, 'Guild
 export const createQuestId = (id: string): QuestId => createBrandedId(id, 'QuestId');
 export const createAnimalId = (id: string): AnimalId => createBrandedId(id, 'AnimalId');
 export const createFactionId = (id: string): FactionId => createBrandedId(id, 'FactionId');
+export const createContinentId = (id: string): ContinentId =>
+  createBrandedId(id, 'ContinentId');
+export const createLocationId = (id: string): LocationId =>
+  createBrandedId(id, 'LocationId');
+export const createWaystoneId = (id: string): WaystoneId =>
+  createBrandedId(id, 'WaystoneId');

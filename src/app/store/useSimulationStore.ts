@@ -10,7 +10,7 @@ import {
 export interface ChronicleEntry {
   readonly id: number;
   readonly timestamp: string;
-  readonly kind: 'overnight' | 'morning' | 'warning' | 'pass_out' | 'status';
+  readonly kind: 'overnight' | 'morning' | 'warning' | 'pass_out' | 'status' | 'world';
   readonly message: string;
 }
 
@@ -21,7 +21,7 @@ const SEASONAL_WEATHER_POOL: Record<Season, readonly string[]> = {
   Winter: ['Quiet Frost Morning', 'Silver Snow Flurries', 'Starlit Chill'],
 };
 
-const MAX_CHRONICLE_ENTRIES = 12;
+const MAX_CHRONICLE_ENTRIES = 16;
 
 export interface SimulationStoreState {
   readonly worldId: string;
@@ -35,6 +35,7 @@ export interface SimulationStoreState {
   readonly togglePause: () => void;
   readonly pauseForTabHide: () => void;
   readonly sleepToNextMorning: () => void;
+  readonly logWorldEvent: (message: string) => void;
 }
 
 function createBootstrappedEngine(seed: string): SimulationEngine {
@@ -186,6 +187,15 @@ export const useSimulationStore = create<SimulationStoreState>((set, get) => {
     },
     sleepToNextMorning: () => {
       engine.requestSleepTransition();
+    },
+    logWorldEvent: (message: string) => {
+      set((state) => ({
+        chronicle: appendEntry(state.chronicle, {
+          timestamp: `Y${state.clock.year} ${state.clock.season} D${state.clock.day} ${state.clock.formattedTime}`,
+          kind: 'world',
+          message,
+        }),
+      }));
     },
   };
 });

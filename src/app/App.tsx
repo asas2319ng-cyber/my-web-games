@@ -3,6 +3,8 @@ import {
   Calendar,
   Clock,
   CloudSun,
+  Compass,
+  Map as MapIcon,
   Pause,
   Play,
   ScrollText,
@@ -10,7 +12,9 @@ import {
 } from 'lucide-react';
 import { Season } from '@/core';
 import { useSimulationStore } from '@/app/store/useSimulationStore';
-import { WorldCanvas } from '@/app/components/WorldCanvas';
+import { useWorldStore } from '@/app/store/useWorldStore';
+import { LocalExplorerCanvas } from '@/ui/LocalExplorerCanvas';
+import { WorldMapOverview } from '@/ui/WorldMapOverview';
 
 const SEASON_BADGE_STYLE: Record<Season, string> = {
   Spring: 'border-emerald-400/50 bg-emerald-950/70 text-emerald-200',
@@ -27,11 +31,16 @@ export function App() {
   const togglePause = useSimulationStore((s) => s.togglePause);
   const sleepToNextMorning = useSimulationStore((s) => s.sleepToNextMorning);
 
+  const activeView = useWorldStore((s) => s.activeView);
+  const setActiveView = useWorldStore((s) => s.setActiveView);
+  const settlementCount = useWorldStore((s) => s.world.settlements.length);
+  const statusBanner = useWorldStore((s) => s.statusBanner);
+
   const isRunning = clock.status === 'RUNNING';
 
   return (
     <div className="min-h-dvh bg-[radial-gradient(circle_at_top,#2a213d_0%,#14111d_65%)] px-4 py-5 text-[#f5ecd7] sm:px-6 lg:px-8">
-      <div className="mx-auto flex w-full max-w-6xl flex-col gap-5">
+      <div className="mx-auto flex w-full max-w-7xl flex-col gap-5">
         <header className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-700/40 bg-[#1e182b]/90 px-5 py-4 shadow-xl backdrop-blur-sm">
           <div className="flex items-center gap-3">
             <div
@@ -45,7 +54,7 @@ export function App() {
                 LIVING WORLD
               </h1>
               <p className="text-xs text-amber-200/75">
-                A World That Lives Beyond You · Phase 0 Core Foundation
+                A World That Lives Beyond You · Phase 1 ({settlementCount} Settlements · 3-Ring Stream)
               </p>
             </div>
           </div>
@@ -77,59 +86,94 @@ export function App() {
           </section>
         </header>
 
-        <main className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-          <div className="flex flex-col gap-4 lg:col-span-8">
-            <WorldCanvas />
+        {/* View Mode Switcher + Time/Sleep Controls (Strictly ZERO speed-up controls) */}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-800/40 bg-[#1e182b]/90 px-4 py-3 shadow-lg">
+          <nav aria-label="Explorer views" className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveView('local')}
+              aria-pressed={activeView === 'local'}
+              className={`inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-xl border px-4 py-2 text-sm font-semibold transition ${
+                activeView === 'local'
+                  ? 'border-amber-400/70 bg-amber-500/25 text-amber-100'
+                  : 'border-amber-900/50 bg-[#141020] text-amber-200/75 hover:bg-amber-500/10'
+              }`}
+            >
+              <Compass className="h-4 w-4" aria-hidden="true" />
+              <span>Local Explorer</span>
+            </button>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-800/40 bg-[#1e182b]/90 px-5 py-4 shadow-lg">
-              <div className="flex items-center gap-2.5 text-sm text-amber-100/90">
-                <CloudSun className="h-5 w-5 text-amber-300" aria-hidden="true" />
-                <span>
-                  Forecast: <strong className="text-amber-200">{weather}</strong>
-                </span>
-                <span className="hidden text-amber-200/40 sm:inline" aria-hidden="true">
-                  |
-                </span>
-                <span className="hidden text-xs text-amber-200/70 sm:inline">
-                  Overnight Passes: {overnightPassesRun}
-                </span>
-              </div>
+            <button
+              type="button"
+              onClick={() => setActiveView('world_map')}
+              aria-pressed={activeView === 'world_map'}
+              className={`inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-xl border px-4 py-2 text-sm font-semibold transition ${
+                activeView === 'world_map'
+                  ? 'border-cyan-400/70 bg-cyan-500/25 text-cyan-100'
+                  : 'border-amber-900/50 bg-[#141020] text-amber-200/75 hover:bg-cyan-500/10'
+              }`}
+            >
+              <MapIcon className="h-4 w-4" aria-hidden="true" />
+              <span>World Map ({settlementCount})</span>
+            </button>
+          </nav>
 
-              <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={togglePause}
-                  aria-pressed={!isRunning}
-                  className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl border border-amber-400/50 bg-amber-500/20 px-4 py-2.5 text-sm font-semibold text-amber-100 transition hover:bg-amber-500/30 active:scale-[0.98]"
-                >
-                  {isRunning ? (
-                    <>
-                      <Pause className="h-4 w-4" aria-hidden="true" />
-                      <span>Pause</span>
-                    </>
-                  ) : (
-                    <>
-                      <Play className="h-4 w-4" aria-hidden="true" />
-                      <span>Resume</span>
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={sleepToNextMorning}
-                  className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl border border-indigo-400/50 bg-indigo-600/35 px-4 py-2.5 text-sm font-semibold text-indigo-100 transition hover:bg-indigo-600/50 active:scale-[0.98]"
-                >
-                  <BedDouble className="h-4 w-4" aria-hidden="true" />
-                  <span>Sleep to Next Morning</span>
-                </button>
-              </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="hidden items-center gap-2 text-xs text-amber-100/85 md:flex">
+              <CloudSun className="h-4 w-4 text-amber-300" aria-hidden="true" />
+              <span>{weather}</span>
+              <span className="text-amber-200/40">|</span>
+              <span>Overnight Passes: {overnightPassesRun}</span>
             </div>
+
+            <button
+              type="button"
+              onClick={togglePause}
+              aria-pressed={!isRunning}
+              className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl border border-amber-400/50 bg-amber-500/20 px-4 py-2 text-sm font-semibold text-amber-100 transition hover:bg-amber-500/30 active:scale-[0.98]"
+            >
+              {isRunning ? (
+                <>
+                  <Pause className="h-4 w-4" aria-hidden="true" />
+                  <span>Pause</span>
+                </>
+              ) : (
+                <>
+                  <Play className="h-4 w-4" aria-hidden="true" />
+                  <span>Resume</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={sleepToNextMorning}
+              className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl border border-indigo-400/50 bg-indigo-600/35 px-4 py-2 text-sm font-semibold text-indigo-100 transition hover:bg-indigo-600/50 active:scale-[0.98]"
+            >
+              <BedDouble className="h-4 w-4" aria-hidden="true" />
+              <span>Sleep to Next Morning</span>
+            </button>
+          </div>
+        </div>
+
+        {statusBanner !== null && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="rounded-xl border border-cyan-500/40 bg-cyan-950/50 px-4 py-2.5 text-xs font-medium text-cyan-100"
+          >
+            {statusBanner}
+          </div>
+        )}
+
+        <main className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <div className="lg:col-span-9">
+            {activeView === 'local' ? <LocalExplorerCanvas /> : <WorldMapOverview />}
           </div>
 
           <aside
             aria-label="Hearth Chronicle"
-            className="flex flex-col gap-3 rounded-2xl border border-amber-800/40 bg-[#1e182b]/90 p-5 shadow-lg lg:col-span-4"
+            className="flex flex-col gap-3 rounded-2xl border border-amber-800/40 bg-[#1e182b]/90 p-5 shadow-lg lg:col-span-3"
           >
             <div className="flex items-center justify-between border-b border-amber-800/40 pb-3">
               <div className="flex items-center gap-2">
@@ -139,13 +183,13 @@ export function App() {
                 </h2>
               </div>
               <span className="text-xs text-amber-200/65">
-                Days Elapsed: {clock.totalDaysElapsed}
+                Days: {clock.totalDaysElapsed}
               </span>
             </div>
 
             <ul
               aria-live="polite"
-              className="flex max-h-80 flex-col gap-2.5 overflow-y-auto pr-1 text-xs leading-relaxed lg:max-h-[420px]"
+              className="flex max-h-96 flex-col gap-2.5 overflow-y-auto pr-1 text-xs leading-relaxed lg:max-h-[540px]"
             >
               {chronicle.map((entry) => (
                 <li
