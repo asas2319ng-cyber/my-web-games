@@ -1,0 +1,169 @@
+import {
+  BedDouble,
+  Calendar,
+  Clock,
+  CloudSun,
+  Pause,
+  Play,
+  ScrollText,
+  Sparkles,
+} from 'lucide-react';
+import { Season } from '@/core';
+import { useSimulationStore } from '@/app/store/useSimulationStore';
+import { WorldCanvas } from '@/app/components/WorldCanvas';
+
+const SEASON_BADGE_STYLE: Record<Season, string> = {
+  Spring: 'border-emerald-400/50 bg-emerald-950/70 text-emerald-200',
+  Summer: 'border-amber-400/50 bg-amber-950/70 text-amber-200',
+  Autumn: 'border-orange-400/50 bg-orange-950/70 text-orange-200',
+  Winter: 'border-sky-400/50 bg-sky-950/70 text-sky-200',
+};
+
+export function App() {
+  const clock = useSimulationStore((s) => s.clock);
+  const weather = useSimulationStore((s) => s.weather);
+  const overnightPassesRun = useSimulationStore((s) => s.overnightPassesRun);
+  const chronicle = useSimulationStore((s) => s.chronicle);
+  const togglePause = useSimulationStore((s) => s.togglePause);
+  const sleepToNextMorning = useSimulationStore((s) => s.sleepToNextMorning);
+
+  const isRunning = clock.status === 'RUNNING';
+
+  return (
+    <div className="min-h-dvh bg-[radial-gradient(circle_at_top,#2a213d_0%,#14111d_65%)] px-4 py-5 text-[#f5ecd7] sm:px-6 lg:px-8">
+      <div className="mx-auto flex w-full max-w-6xl flex-col gap-5">
+        <header className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-700/40 bg-[#1e182b]/90 px-5 py-4 shadow-xl backdrop-blur-sm">
+          <div className="flex items-center gap-3">
+            <div
+              aria-hidden="true"
+              className="flex h-11 w-11 items-center justify-center rounded-xl border border-amber-400/40 bg-amber-500/15 text-amber-300"
+            >
+              <Sparkles className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="text-lg font-bold tracking-wide text-amber-100 sm:text-xl">
+                LIVING WORLD
+              </h1>
+              <p className="text-xs text-amber-200/75">
+                A World That Lives Beyond You · Phase 0 Core Foundation
+              </p>
+            </div>
+          </div>
+
+          <section
+            aria-label="World calendar and clock"
+            className="flex flex-wrap items-center gap-2.5"
+          >
+            <div
+              className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-sm font-semibold ${SEASON_BADGE_STYLE[clock.season]}`}
+            >
+              <Calendar className="h-4 w-4" aria-hidden="true" />
+              <span>
+                Day {clock.day}/{clock.daysPerSeason}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>{clock.season}</span>
+              <span aria-hidden="true">·</span>
+              <span>Year {clock.year}</span>
+            </div>
+
+            <div className="inline-flex items-center gap-2 rounded-xl border border-amber-500/40 bg-[#141020] px-3.5 py-2 font-mono text-base font-bold text-amber-200">
+              <Clock className="h-4 w-4 text-amber-400" aria-hidden="true" />
+              <span data-testid="clock-time">{clock.formattedTime}</span>
+              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-sans text-[11px] font-medium text-amber-300">
+                1x Pace
+              </span>
+            </div>
+          </section>
+        </header>
+
+        <main className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <div className="flex flex-col gap-4 lg:col-span-8">
+            <WorldCanvas />
+
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-800/40 bg-[#1e182b]/90 px-5 py-4 shadow-lg">
+              <div className="flex items-center gap-2.5 text-sm text-amber-100/90">
+                <CloudSun className="h-5 w-5 text-amber-300" aria-hidden="true" />
+                <span>
+                  Forecast: <strong className="text-amber-200">{weather}</strong>
+                </span>
+                <span className="hidden text-amber-200/40 sm:inline" aria-hidden="true">
+                  |
+                </span>
+                <span className="hidden text-xs text-amber-200/70 sm:inline">
+                  Overnight Passes: {overnightPassesRun}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={togglePause}
+                  aria-pressed={!isRunning}
+                  className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl border border-amber-400/50 bg-amber-500/20 px-4 py-2.5 text-sm font-semibold text-amber-100 transition hover:bg-amber-500/30 active:scale-[0.98]"
+                >
+                  {isRunning ? (
+                    <>
+                      <Pause className="h-4 w-4" aria-hidden="true" />
+                      <span>Pause</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="h-4 w-4" aria-hidden="true" />
+                      <span>Resume</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={sleepToNextMorning}
+                  className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl border border-indigo-400/50 bg-indigo-600/35 px-4 py-2.5 text-sm font-semibold text-indigo-100 transition hover:bg-indigo-600/50 active:scale-[0.98]"
+                >
+                  <BedDouble className="h-4 w-4" aria-hidden="true" />
+                  <span>Sleep to Next Morning</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <aside
+            aria-label="Hearth Chronicle"
+            className="flex flex-col gap-3 rounded-2xl border border-amber-800/40 bg-[#1e182b]/90 p-5 shadow-lg lg:col-span-4"
+          >
+            <div className="flex items-center justify-between border-b border-amber-800/40 pb-3">
+              <div className="flex items-center gap-2">
+                <ScrollText className="h-4 w-4 text-amber-300" aria-hidden="true" />
+                <h2 className="text-sm font-bold tracking-wider text-amber-200 uppercase">
+                  Hearth Chronicle
+                </h2>
+              </div>
+              <span className="text-xs text-amber-200/65">
+                Days Elapsed: {clock.totalDaysElapsed}
+              </span>
+            </div>
+
+            <ul
+              aria-live="polite"
+              className="flex max-h-80 flex-col gap-2.5 overflow-y-auto pr-1 text-xs leading-relaxed lg:max-h-[420px]"
+            >
+              {chronicle.map((entry) => (
+                <li
+                  key={entry.id}
+                  className="rounded-xl border border-amber-900/40 bg-[#151120]/85 px-3.5 py-2.5"
+                >
+                  <div className="mb-0.5 font-mono text-[11px] text-amber-300/80">
+                    {entry.timestamp}
+                  </div>
+                  <p className="text-amber-100/90">{entry.message}</p>
+                </li>
+              ))}
+            </ul>
+          </aside>
+        </main>
+      </div>
+    </div>
+  );
+}
+
+export default App;
