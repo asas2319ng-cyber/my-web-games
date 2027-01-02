@@ -50,6 +50,16 @@ export default defineConfig({
               test: /src\/simulation\/animals/,
               priority: 9,
             },
+            {
+              name: 'data-magic',
+              test: /src\/data\/definitions\/(spells|magicWeapons|grimoires)/,
+              priority: 10,
+            },
+            {
+              name: 'sim-magic',
+              test: /src\/simulation\/magic/,
+              priority: 9,
+            },
           ],
         },
       },

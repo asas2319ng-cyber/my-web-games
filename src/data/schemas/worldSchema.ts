@@ -8,6 +8,7 @@ import { EconomySaveDeltaSchema } from '@/data/schemas/economySchema';
 import { FamilySaveDeltaSchema } from '@/data/schemas/familySchema';
 import { EcosystemSaveDeltaSchema } from '@/data/schemas/ecosystemSchema';
 import { AnimalSaveDeltaSchema } from '@/data/schemas/animalSchema';
+import { MagicSaveDeltaSchema } from '@/data/schemas/magicSchema';
 import {
   BIOME_TYPES,
   CHUNK_SIZE,
@@ -168,6 +169,7 @@ export const WorldSavePayloadSchema = z.object({
   familyDelta: FamilySaveDeltaSchema.optional(),
   ecosystemDelta: EcosystemSaveDeltaSchema.optional(),
   animalDelta: AnimalSaveDeltaSchema.optional(),
+  magicDelta: MagicSaveDeltaSchema.optional(),
 });
 
 export const AnyWorldSavePayloadSchema = z.discriminatedUnion('schemaVersion', [

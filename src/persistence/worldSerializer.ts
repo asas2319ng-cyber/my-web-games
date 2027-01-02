@@ -4,6 +4,7 @@ import { EconomySaveDelta } from '@/data/schemas/economySchema';
 import { FamilySaveDelta } from '@/data/schemas/familySchema';
 import { EcosystemSaveDelta } from '@/data/schemas/ecosystemSchema';
 import { AnimalSaveDelta } from '@/data/schemas/animalSchema';
+import { MagicSaveDelta } from '@/data/schemas/magicSchema';
 import { NpcSaveDelta, ReputationSaveState } from '@/data/schemas/npcPhase3Schema';
 import {
   AnyWorldSavePayloadSchema,
@@ -92,6 +93,7 @@ export function serializeWorldState(params: {
   readonly familyDelta?: FamilySaveDelta;
   readonly ecosystemDelta?: EcosystemSaveDelta;
   readonly animalDelta?: AnimalSaveDelta;
+  readonly magicDelta?: MagicSaveDelta;
   readonly savedAtIso?: string;
 }): WorldSavePayload {
   const payload: WorldSavePayload = {
@@ -112,6 +114,7 @@ export function serializeWorldState(params: {
     ...(params.familyDelta !== undefined ? { familyDelta: params.familyDelta } : {}),
     ...(params.ecosystemDelta !== undefined ? { ecosystemDelta: params.ecosystemDelta } : {}),
     ...(params.animalDelta !== undefined ? { animalDelta: params.animalDelta } : {}),
+    ...(params.magicDelta !== undefined ? { magicDelta: params.magicDelta } : {}),
   };
 
   WorldSavePayloadSchema.parse(payload);

@@ -18,6 +18,8 @@ export function DialogueModalContent() {
   const populationRevision = useWorldStore((s) => s.populationRevision);
   const getNpcDetail = useWorldStore((s) => s.getNpcDetail);
   const getNpcPlayerRelationship = useWorldStore((s) => s.getNpcPlayerRelationship);
+  const getGrandMasterByNpcId = useWorldStore((s) => s.getGrandMasterByNpcId);
+  const openModal = useWorldStore((s) => s.openModal);
   const chooseDialogueTopic = useWorldStore((s) => s.chooseDialogueTopic);
   const giveGiftInDialogue = useWorldStore((s) => s.giveGiftInDialogue);
   const openNpcProfile = useWorldStore((s) => s.openNpcProfile);
@@ -40,6 +42,7 @@ export function DialogueModalContent() {
 
   const raceDef = getRaceDefinition(npc.raceId);
   const rel = getNpcPlayerRelationship(npc.id);
+  const grandMaster = getGrandMasterByNpcId(npc.id);
   const latest = session.latestTurn;
 
   // Curated 4-item gift sample tray (Loved, Liked, Neutral, Disliked) to test real taste & memory responses
@@ -80,6 +83,11 @@ export function DialogueModalContent() {
               <span className="text-sm font-bold text-amber-100" data-testid="dialogue-speaker-name">
                 {npc.fullName}
               </span>
+              {grandMaster !== undefined && (
+                <span className="rounded bg-emerald-950 px-2 py-0.5 text-[10px] font-bold text-emerald-200">
+                  Grand Master · {grandMaster.disciplineName}
+                </span>
+              )}
               <span className="rounded bg-violet-950 px-2 py-0.5 text-[10px] font-semibold text-violet-200">
                 {latest.voiceLabel}
               </span>
@@ -95,7 +103,7 @@ export function DialogueModalContent() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span
             className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-950/55 px-2.5 py-1 text-[11px] font-semibold text-amber-200"
             data-testid="dialogue-auto-pause-badge"
@@ -103,6 +111,16 @@ export function DialogueModalContent() {
             <PauseCircle className="h-3.5 w-3.5" aria-hidden="true" />
             Time Paused
           </span>
+          {grandMaster !== undefined && (
+            <button
+              type="button"
+              onClick={() => openModal('magic_grimoire')}
+              className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-400/55 bg-emerald-950/65 px-3 py-1.5 text-xs font-bold text-emerald-100 transition hover:bg-emerald-900/70"
+            >
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Apprenticeship</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => openNpcProfile(npc.id)}

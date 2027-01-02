@@ -372,6 +372,57 @@ export class FloraAndResourcesSystem {
     return count;
   }
 
+  /**
+   * Waters all tilled, non-withered farm plots within an odd square grid (e.g., 3x3, 5x5, 7x7)
+   * centered at (centerX, centerY). Used directly by Phase 7 Nature irrigation spells.
+   */
+  waterPlotsInGrid(centerX: number, centerY: number, gridSize: 3 | 5 | 7): number {
+    const cx = Math.floor(centerX);
+    const cy = Math.floor(centerY);
+    const half = Math.floor(gridSize / 2);
+    let count = 0;
+    for (let dy = -half; dy <= half; dy += 1) {
+      for (let dx = -half; dx <= half; dx += 1) {
+        const plot = this.plots.get(makePlotKey(cx + dx, cy + dy));
+        if (plot !== undefined && plot.tilled && !plot.withered) {
+          plot.watered = true;
+          count += 1;
+        }
+      }
+    }
+    return count;
+  }
+
+  /**
+   * Accelerates planted crop growth stages within an odd square grid centered at (centerX, centerY).
+   * Used directly by Phase 7 Nature growth spells (Verdant Growth Surge, Bountiful Harvest Rite, etc.).
+   */
+  accelerateCropsInGrid(
+    centerX: number,
+    centerY: number,
+    gridSize: 3 | 5 | 7,
+    stages: number
+  ): number {
+    const cx = Math.floor(centerX);
+    const cy = Math.floor(centerY);
+    const half = Math.floor(gridSize / 2);
+    const step = Math.max(1, Math.round(stages));
+    let count = 0;
+    for (let dy = -half; dy <= half; dy += 1) {
+      for (let dx = -half; dx <= half; dx += 1) {
+        const plot = this.plots.get(makePlotKey(cx + dx, cy + dy));
+        if (plot !== undefined && plot.cropId !== null && !plot.withered && !plot.readyToHarvest) {
+          plot.growthStage = Math.min(plot.maxGrowthStage, plot.growthStage + step);
+          if (plot.growthStage >= plot.maxGrowthStage) {
+            plot.readyToHarvest = true;
+          }
+          count += 1;
+        }
+      }
+    }
+    return count;
+  }
+
   clearWitheredPlot(x: number, y: number): boolean {
     const plot = this.plots.get(makePlotKey(x, y));
     if (plot === undefined || !plot.withered) return false;

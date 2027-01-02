@@ -5,6 +5,7 @@ import {
   ArrowRight,
   ArrowUp,
   BedDouble,
+  BookOpen,
   Bug,
   Calendar,
   Clock,
@@ -13,6 +14,7 @@ import {
   Compass,
   Cpu,
   Database,
+  Flame,
   Map as MapIcon,
   MessageSquare,
   Pause,
@@ -20,13 +22,16 @@ import {
   Play,
   ScrollText,
   Shovel,
+  Sparkles,
   Tag,
   Users,
   Volume2,
+  Wand2,
   Wind,
   X,
 } from 'lucide-react';
 import { Season } from '@/core';
+import { SPELL_BY_ID } from '@/simulation';
 import { useSimulationStore } from '@/app/store/useSimulationStore';
 import { useWorldStore } from '@/app/store/useWorldStore';
 import { FloatingModal } from '@/ui/FloatingModal';
@@ -38,6 +43,7 @@ const LazyNpcProfilePanel = lazy(() => import('@/ui/NpcProfilePanel'));
 const LazyDialogueModal = lazy(() => import('@/ui/DialogueModal'));
 const LazyEconomyPanel = lazy(() => import('@/ui/panels/EconomyPanel'));
 const LazyAnimalsAndMountsPanel = lazy(() => import('@/ui/panels/AnimalsAndMountsPanel'));
+const LazyGrimoireReaderModal = lazy(() => import('@/ui/panels/GrimoireReaderModal'));
 const LazySaveLoadModal = lazy(() => import('@/ui/SaveLoadModal'));
 
 const SEASON_STYLE: Record<Season, string> = {
@@ -77,6 +83,11 @@ export function App() {
   const totalWaystones = useWorldStore((s) => s.world.waystones.length);
   const settlementCount = useWorldStore((s) => s.world.settlements.length);
   const playerGold = useWorldStore((s) => s.playerGold);
+  const playerMana = useWorldStore((s) => s.playerMana);
+  const playerMaxMana = useWorldStore((s) => s.playerMaxMana);
+  const selectedSpellId = useWorldStore((s) => s.selectedSpellId);
+  const castSpellNow = useWorldStore((s) => s.castSpellNow);
+  const executeEquippedWeaponArt = useWorldStore((s) => s.executeEquippedWeaponArt);
   const isMounted = useWorldStore((s) => s.isMounted);
   const isMountSprinting = useWorldStore((s) => s.isMountSprinting);
   const mountStamina = useWorldStore((s) => s.mountStamina);
@@ -101,6 +112,8 @@ export function App() {
   const regionName = getCurrentRegionName();
   const nearestPlace = getNearestSettlement();
   const interactLabel = getInteractTargetLabel();
+  const selectedSpellName =
+    selectedSpellId !== null ? (SPELL_BY_ID.get(selectedSpellId)?.name ?? 'Spell') : 'Spell';
 
   const startHoldWalk = (dx: number, dy: number) => {
     touchMoveVectorRef.current = { x: dx, y: dy };
@@ -119,7 +132,7 @@ export function App() {
       {/* TOP-LEFT FLOATING HUD: Location + World Map + Economy + Chronicle/Feed + NPCs */}
       <section
         aria-label="Location and navigation controls"
-        className="hud-top-left pointer-events-none fixed z-20 flex max-w-[calc(100vw-1.5rem)] flex-col items-start gap-2"
+        className="hud-top-left pointer-events-none fixed z-20 flex max-w-[calc(100vw-1.5rem)] flex-col items-start gap-2 md:max-w-[calc(100vw-26rem)]"
       >
         <div className="pointer-events-auto inline-flex max-w-[85vw] items-center gap-2 rounded-2xl border border-amber-500/40 bg-[#141020]/82 px-3 py-2 text-xs shadow-lg backdrop-blur-md">
           <Compass className="h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
@@ -188,6 +201,23 @@ export function App() {
                 +{pendingYieldsCount}
               </span>
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openModal('magic_grimoire')}
+            data-testid="hud-magic-btn"
+            className="inline-flex min-h-11 min-w-11 cursor-pointer items-center gap-1.5 rounded-xl border border-violet-400/55 bg-[#141020]/82 px-3 py-2 text-xs font-bold text-violet-100 shadow-md backdrop-blur-md transition hover:bg-violet-900/60 active:scale-95"
+          >
+            <BookOpen className="h-4 w-4 shrink-0 text-violet-300" aria-hidden="true" />
+            <span>Magic &amp; Grimoires</span>
+            <span
+              className="inline-flex items-center gap-0.5 rounded-full bg-sky-500/25 px-1.5 py-0.5 font-mono text-[10px] text-sky-200"
+              data-testid="hud-mana-badge"
+            >
+              <Sparkles className="h-3 w-3 text-sky-300" aria-hidden="true" />
+              {Math.floor(playerMana)}/{playerMaxMana}
+            </span>
           </button>
         </nav>
       </section>
@@ -482,6 +512,30 @@ export function App() {
           </button>
         </div>
 
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => executeEquippedWeaponArt()}
+            aria-label="Execute Weapon Art"
+            data-testid="hud-weapon-art-btn"
+            className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1 rounded-xl border border-rose-400/55 bg-[#1b1224]/85 px-3 py-2 text-xs font-bold text-rose-100 shadow-lg backdrop-blur-md transition hover:bg-rose-900/60 active:scale-95"
+          >
+            <Flame className="h-4 w-4 text-rose-300" aria-hidden="true" />
+            <span className="hidden sm:inline">Art</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => castSpellNow()}
+            aria-label={`Cast ${selectedSpellName}`}
+            data-testid="hud-cast-spell-btn"
+            className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-violet-400/65 bg-violet-950/85 px-3 py-2 text-xs font-bold text-violet-100 shadow-lg backdrop-blur-md transition hover:bg-violet-800/75 active:scale-95"
+          >
+            <Wand2 className="h-4 w-4 shrink-0 text-violet-300" aria-hidden="true" />
+            <span className="max-w-28 truncate">{selectedSpellName}</span>
+          </button>
+        </div>
+
         <button
           type="button"
           onClick={interactNearest}
@@ -577,9 +631,21 @@ export function App() {
       </FloatingModal>
 
       <FloatingModal
+        open={activeModal === 'magic_grimoire'}
+        title="Arcane Sanctuary: Grimoires, 112 Spells, Weapons & Masters"
+        subtitle="Readable Grimoires, Tomes & Scrolls · 7 Arcane Branches · 10 Magic Weapon Types & Rune Sockets · 11 Grand Masters · Simulation auto-paused"
+        maxWidthClass="max-w-6xl"
+        onClose={closeModal}
+      >
+        <Suspense fallback={<ModalLoadingFallback />}>
+          <LazyGrimoireReaderModal />
+        </Suspense>
+      </FloatingModal>
+
+      <FloatingModal
         open={activeModal === 'save_load'}
         title="Save & Load World (Schema v2)"
-        subtitle="IndexedDB delta-only storage with v1 migration and compact NPC, Economy, Family, Nature & Animal deltas"
+        subtitle="IndexedDB delta-only storage with v1 migration and compact NPC, Economy, Family, Nature, Animal & Magic deltas"
         maxWidthClass="max-w-2xl"
         onClose={closeModal}
       >

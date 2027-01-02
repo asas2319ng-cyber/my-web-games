@@ -1,5 +1,14 @@
 import { create } from 'zustand';
-import { AnimalId, NpcId, RegionId, SeededRNG, SettlementId, WaystoneId } from '@/core';
+import {
+  AnimalId,
+  GrimoireId,
+  NpcId,
+  RegionId,
+  SeededRNG,
+  SettlementId,
+  SpellId,
+  WaystoneId,
+} from '@/core';
 import { ItemQuality } from '@/data/definitions/items';
 import {
   NpcRelationshipEdge,
@@ -17,9 +26,16 @@ import {
   generateMacroWorld,
 } from '@/world';
 import {
+  ActiveApprenticeship,
+  ActiveBuffSnapshot,
   ActivePetBonusSnapshot,
+  ActiveSpellCast,
+  ActiveSpellVfx,
   AnimalManager,
+  ApprenticeshipActionResult,
   BankAccountState,
+  BookAccessEvaluation,
+  BookActionFeedback,
   BusinessEntity,
   BusinessKind,
   CROP_DEFINITIONS,
@@ -27,6 +43,7 @@ import {
   CaravanInstance,
   CompanionPet,
   CompletedCaravanTrade,
+  ComputedWeaponStats,
   CropHarvestResult,
   CropId,
   DialogueTopicId,
@@ -34,15 +51,21 @@ import {
   EconomyActionFeedback,
   EconomySimulationManager,
   EcosystemManager,
+  EffectiveSpellMetrics,
+  EnchantActionResult,
   FamilyManager,
   FamilyMemberRecord,
   FamilyTreeSnapshot,
   FarmPlotState,
+  GuildMembershipId,
+  GuildMembershipRecord,
   LivestockActionFeedback,
   LivestockEntity,
   LivestockSpecies,
   LodPerformanceTelemetry,
   LodSimulationManager,
+  MagicWorldManager,
+  MasterDisciplineId,
   MountActionFeedback,
   MountType,
   NpcRosterDescriptor,
@@ -52,11 +75,14 @@ import {
   OvernightEconomySummary,
   OvernightEcosystemReport,
   OvernightFamilyReport,
+  OvernightMagicReport,
+  OwnedMagicWeapon,
   PendingLivestockYield,
   PetActionFeedback,
   PetCommand,
   PetSpecies,
   PlayerCourtshipState,
+  PlayerMagicVitals,
   PlayerProposalResult,
   PlayerSatchelSlot,
   RegionWeatherState,
@@ -66,15 +92,24 @@ import {
   RenderableNpcSnapshot,
   ReputationSummarySnapshot,
   RidingMount,
+  RuneDefinition,
   SettlementMarket,
   SettlementRosterSummary,
   SettlementShopStatus,
   SettlementTreasury,
+  SpellBranchId,
+  SpellCastOutcome,
+  SpellDefinition,
+  SpellMasteryState,
+  SpellSubElement,
+  SpellWorldEffectHooks,
   WEATHER_SPECS,
+  WeaponArtExecutionResult,
   WeatherForecastSummary,
   WeatherType,
   WildTameEncounter,
   WildlifeSpeciesId,
+  WorldGrandMaster,
   WorldMapTravelerMarker,
 } from '@/simulation';
 import {
@@ -87,6 +122,7 @@ import {
   getSimulationEngine,
   useSimulationStore,
 } from '@/app/store/useSimulationStore';
+import { DungeonRank } from '@/world/types';
 
 export type ActiveModalKind =
   | 'none'
@@ -96,6 +132,7 @@ export type ActiveModalKind =
   | 'dialogue'
   | 'economy'
   | 'animals_mounts'
+  | 'magic_grimoire'
   | 'save_load';
 
 export type FacingDirection = 'up' | 'down' | 'left' | 'right';
@@ -216,6 +253,15 @@ let activeAnimalManager: AnimalManager = new AnimalManager({
   seedStarters: true,
 });
 
+let activeMagicManager: MagicWorldManager = new MagicWorldManager({
+  world: activeWorld,
+  population: activeLodManager.population,
+  economy: activeEconomyManager,
+  relationships: activeLodManager.relationships,
+  reputation: activeLodManager.reputation,
+  seedStarters: true,
+});
+
 let lastOutdoorPosition: TileCoord = { ...activeWorld.spawnPoint };
 let playerMovedThisFrame = false;
 
@@ -272,7 +318,15 @@ export interface WorldExplorerState {
   readonly familyRevision: number;
   readonly ecosystemRevision: number;
   readonly animalsRevision: number;
+  readonly magicRevision: number;
   readonly playerGold: number;
+  readonly playerMana: number;
+  readonly playerMaxMana: number;
+  readonly playerEnergy: number;
+  readonly playerMaxEnergy: number;
+  readonly playerHp: number;
+  readonly playerMaxHp: number;
+  readonly selectedSpellId: SpellId | null;
   readonly isMounted: boolean;
   readonly isMountSprinting: boolean;
   readonly mountStamina: number;
@@ -421,6 +475,69 @@ export interface WorldExplorerState {
     quantity: number
   ) => MountActionFeedback;
   readonly getCurrentRegionId: () => RegionId;
+
+  // Phase 7 Massive Magic (100+ Spells), Magic Weapons, Runes, Readable Grimoires & Masters
+  readonly getMagicVitals: () => Readonly<PlayerMagicVitals>;
+  readonly getMagicBuffs: () => Readonly<ActiveBuffSnapshot>;
+  readonly getActiveSpellCast: () => ActiveSpellCast | null;
+  readonly getActiveSpellVfx: () => readonly ActiveSpellVfx[];
+  readonly getAllCatalogSpells: () => readonly SpellDefinition[];
+  readonly getLearnedSpells: () => readonly SpellDefinition[];
+  readonly getLearnedSpellIds: () => readonly SpellId[];
+  readonly getHotbarSpellIds: () => readonly SpellId[];
+  readonly getSpellMastery: (spellId: SpellId) => Readonly<SpellMasteryState>;
+  readonly getEffectiveSpellMetrics: (spellId: SpellId) => EffectiveSpellMetrics | null;
+  readonly getSpellCooldownRemaining: (spellId: SpellId) => number;
+  readonly getBranchProficiencies: () => Readonly<Record<SpellBranchId, number>>;
+  readonly getAvailableManaCrystalCount: () => number;
+  readonly getLastOvernightMagicReport: () => OvernightMagicReport | null;
+  readonly selectActiveSpell: (spellId: SpellId) => void;
+  readonly equipSpellToHotbar: (spellId: SpellId, slotIndex?: number) => void;
+  readonly castSpellNow: (spellId?: SpellId, instant?: boolean) => SpellCastOutcome;
+  readonly consumeMagicSatchelItem: (itemKey: string) => { readonly ok: boolean; readonly message: string };
+
+  readonly getOwnedWeapons: () => readonly OwnedMagicWeapon[];
+  readonly getEquippedWeaponStats: () => ComputedWeaponStats | null;
+  readonly getWeaponStatsById: (instanceId: string) => ComputedWeaponStats | null;
+  readonly getOwnedRunes: () => readonly RuneDefinition[];
+  readonly getWeaponArtCooldownRemaining: (instanceId: string) => number;
+  readonly equipMagicWeapon: (instanceId: string) => EnchantActionResult;
+  readonly buyMagicWeapon: (weaponKey: string) => EnchantActionResult;
+  readonly buyRuneCrystal: (runeId: string) => EnchantActionResult;
+  readonly socketRuneIntoWeapon: (instanceId: string, runeId: string) => EnchantActionResult;
+  readonly unsocketRuneFromWeapon: (instanceId: string, socketIndex: number) => EnchantActionResult;
+  readonly enhanceMagicWeapon: (instanceId: string, mode: 'enchanter' | 'self') => EnchantActionResult;
+  readonly enchantMagicWeaponElement: (instanceId: string, element: SpellSubElement) => EnchantActionResult;
+  readonly executeEquippedWeaponArt: () => WeaponArtExecutionResult;
+
+  readonly getAllBookAccessEvaluations: () => readonly BookAccessEvaluation[];
+  readonly getAllGuildMemberships: () => readonly GuildMembershipRecord[];
+  readonly hasStudiedBookChapter: (bookId: GrimoireId, chapterNumber: number) => boolean;
+  readonly joinRealmGuild: (membershipId: GuildMembershipId) => BookActionFeedback;
+  readonly promoteRealmGuildRank: (membershipId: GuildMembershipId) => BookActionFeedback;
+  readonly purchaseGrimoireBook: (bookId: GrimoireId) => BookActionFeedback;
+  readonly borrowGuildGrimoire: (bookId: GrimoireId) => BookActionFeedback;
+  readonly discoverDungeonGrimoire: (bookId: GrimoireId, dungeonRank: DungeonRank) => BookActionFeedback;
+  readonly studyGrimoireChapter: (bookId: GrimoireId, chapterNumber: number) => BookActionFeedback;
+  readonly invokeSpellScrollBook: (bookId: GrimoireId, mode: 'cast' | 'dissect') => BookActionFeedback;
+
+  readonly getAllGrandMasters: () => readonly WorldGrandMaster[];
+  readonly getGrandMasterByNpcId: (npcId: NpcId) => WorldGrandMaster | undefined;
+  readonly getAllApprenticeships: () => readonly ActiveApprenticeship[];
+  readonly getApprenticeshipForMaster: (masterId: MasterDisciplineId) => ActiveApprenticeship | undefined;
+  readonly getBestApprenticeDiscountRatio: () => number;
+  readonly evaluateMasterEligibility: (masterId: MasterDisciplineId) => {
+    readonly eligible: boolean;
+    readonly viaTrustRespect: boolean;
+    readonly viaTrial: boolean;
+    readonly currentTrust: number;
+    readonly currentRespect: number;
+    readonly reason: string;
+  };
+  readonly attemptMasterTrial: (masterId: MasterDisciplineId) => ApprenticeshipActionResult;
+  readonly requestMasterApprenticeship: (masterId: MasterDisciplineId) => ApprenticeshipActionResult;
+  readonly trainWithGrandMaster: (masterId: MasterDisciplineId) => ApprenticeshipActionResult;
+  readonly completeMasterTask: (masterId: MasterDisciplineId, taskId: string) => ApprenticeshipActionResult;
 }
 
 function findNearestSettlement(world: MacroWorld, pos: TileCoord): {
@@ -525,11 +642,167 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
     },
   });
 
+  const buildSpellWorldHooks = (): SpellWorldEffectHooks => ({
+    onWaterFarmGrid: (center, gridSize) => {
+      const watered = activeEcosystemManager.flora.waterPlotsInGrid(center.x, center.y, gridSize);
+      if (watered > 0) {
+        set((s) => ({ ecosystemRevision: s.ecosystemRevision + 1 }));
+      }
+      return watered;
+    },
+    onGrowFarmGrid: (center, gridSize, stages) => {
+      const grown = activeEcosystemManager.flora.accelerateCropsInGrid(
+        center.x,
+        center.y,
+        gridSize,
+        stages
+      );
+      if (grown > 0) {
+        set((s) => ({ ecosystemRevision: s.ecosystemRevision + 1 }));
+      }
+      return grown;
+    },
+    onBlinkPlayer: (distanceTiles) => {
+      const st = get();
+      const dir =
+        st.facing === 'up'
+          ? { dx: 0, dy: -1 }
+          : st.facing === 'down'
+            ? { dx: 0, dy: 1 }
+            : st.facing === 'left'
+              ? { dx: -1, dy: 0 }
+              : { dx: 1, dy: 0 };
+      let landed: TileCoord | null = null;
+      for (let step = distanceTiles; step >= 1; step -= 1) {
+        const tx = Math.max(4, Math.min(st.world.widthTiles - 5, st.playerPosition.x + dir.dx * step));
+        const ty = Math.max(4, Math.min(st.world.heightTiles - 5, st.playerPosition.y + dir.dy * step));
+        const tile = activeStreamManager.getTileAt(tx, ty);
+        if (tile === undefined || tile.walkable) {
+          landed = { x: tx, y: ty };
+          break;
+        }
+      }
+      if (landed !== null) {
+        lastOutdoorPosition = { ...landed };
+        activeAnimalManager.mounts.syncMountedPosition(landed);
+        const metrics = activeStreamManager.ensureSightRingLoaded(
+          landed.x,
+          landed.y,
+          currentViewportTiles
+        );
+        activeLodManager.syncWithStreaming(metrics, landed);
+        set({
+          playerPosition: landed,
+          streamingMetrics: metrics,
+          nearbyNpcs: activeLodManager.getNearbyNpcs(landed, 18),
+        });
+      }
+      return landed;
+    },
+    onWarpToNearestWaystone: () => {
+      const st = get();
+      const unlocked = activeWaystoneSystem.getUnlockedIds();
+      if (unlocked.length === 0) return { ok: false };
+      let bestId = unlocked[0]!;
+      let bestDist = Number.POSITIVE_INFINITY;
+      let bestName = 'Waystone';
+      for (const wid of unlocked) {
+        const ws = st.world.waystoneById.get(wid);
+        if (ws === undefined) continue;
+        const d = Math.hypot(ws.position.x - st.playerPosition.x, ws.position.y - st.playerPosition.y);
+        if (d < bestDist) {
+          bestDist = d;
+          bestId = wid;
+          bestName = ws.name;
+        }
+      }
+      const ok = get().teleportToWaystone(bestId);
+      return { ok, waystoneName: bestName };
+    },
+    onRepairEquippedWeapon: (pct) => activeMagicManager.enchanting.repairEquippedWeapon(pct),
+    onLawfulCityForbiddenCast: (spell) => {
+      const nearest = findNearestSettlement(get().world, get().playerPosition);
+      activeLodManager.reputation.adjustSettlementReputation(nearest.id, -4);
+      useSimulationStore
+        .getState()
+        .logWorldEvent(
+          `Lawful City Alert (${nearest.name}): Forbidden spell "${spell.name}" sensed by watch wards (-4 settlement standing).`
+        );
+    },
+  });
+
+  simEngine.registerTickSystem({
+    id: 'magic-realtime-tick',
+    priority: 27,
+    onTick: ({ deltaRealSeconds }) => {
+      const state = get();
+      const petBonus = activeAnimalManager.pets.getActivePetBonuses();
+      const forecast = activeEcosystemManager.getForecastAt(state.playerPosition);
+      const completed = activeMagicManager.tickRealtime({
+        deltaRealSeconds,
+        petManaRegenPerMinute: petBonus.manaRegenPerMinute,
+        isArcaneMistWeather: forecast?.today === 'ArcaneMist',
+        hooks: buildSpellWorldHooks(),
+      });
+
+      const v = activeMagicManager.magic.getVitals();
+      if (completed !== null) {
+        useSimulationStore.getState().logWorldEvent(completed.message);
+        set((s) => ({
+          playerMana: v.mana,
+          playerMaxMana: v.maxMana,
+          playerEnergy: v.energy,
+          playerMaxEnergy: v.maxEnergy,
+          playerHp: v.hp,
+          playerMaxHp: v.maxHp,
+          magicRevision: s.magicRevision + 1,
+          statusBanner: completed.message,
+        }));
+      } else if (
+        Math.abs(v.mana - state.playerMana) >= 0.9 ||
+        Math.abs(v.energy - state.playerEnergy) >= 0.9 ||
+        Math.abs(v.hp - state.playerHp) >= 0.9
+      ) {
+        set({
+          playerMana: v.mana,
+          playerMaxMana: v.maxMana,
+          playerEnergy: v.energy,
+          playerMaxEnergy: v.maxEnergy,
+          playerHp: v.hp,
+          playerMaxHp: v.maxHp,
+        });
+      }
+    },
+  });
+
   simEngine.registerTickSystem({
     id: 'economy-caravan-tick',
     priority: 30,
     onTick: ({ deltaRealSeconds, clock, rng }) => {
       activeEconomyManager.tick(deltaRealSeconds, clock, rng);
+    },
+  });
+
+  simEngine.registerOvernightSystem({
+    id: 'magic-overnight-pass',
+    priority: 15,
+    onOvernight: ({ transition }) => {
+      const report = activeMagicManager.onOvernightPass(transition);
+      const v = activeMagicManager.magic.getVitals();
+      useSimulationStore
+        .getState()
+        .logWorldEvent(
+          `Overnight Arcane Rest: Mana, Energy & Vitality fully restored (${Math.round(v.mana)}/${v.maxMana} MP · ${report.learnedSpellCount} spells known · ${report.activeApprenticeshipsCount} apprenticeships).`
+        );
+      set((state) => ({
+        playerMana: v.mana,
+        playerMaxMana: v.maxMana,
+        playerEnergy: v.energy,
+        playerMaxEnergy: v.maxEnergy,
+        playerHp: v.hp,
+        playerMaxHp: v.maxHp,
+        magicRevision: state.magicRevision + 1,
+      }));
     },
   });
 
@@ -680,6 +953,9 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
   });
 
   const starterMount = activeAnimalManager.mounts.getActiveMount();
+  const initialMagicVitals = activeMagicManager.magic.getVitals();
+  const isAutoPausedModal = (modal: ActiveModalKind): boolean =>
+    modal === 'animals_mounts' || modal === 'magic_grimoire';
 
   return {
     world: activeWorld,
@@ -702,7 +978,15 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
     familyRevision: 0,
     ecosystemRevision: 0,
     animalsRevision: 0,
+    magicRevision: 0,
     playerGold: activeEconomyManager.getPlayerGold(),
+    playerMana: initialMagicVitals.mana,
+    playerMaxMana: initialMagicVitals.maxMana,
+    playerEnergy: initialMagicVitals.energy,
+    playerMaxEnergy: initialMagicVitals.maxEnergy,
+    playerHp: initialMagicVitals.hp,
+    playerMaxHp: initialMagicVitals.maxHp,
+    selectedSpellId: activeMagicManager.magic.getSelectedSpellId(),
     isMounted: activeAnimalManager.mounts.getIsMounted(),
     isMountSprinting: false,
     mountStamina: starterMount?.stamina ?? 100,
@@ -718,11 +1002,11 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       const prev = get().activeModal;
       if (prev === 'dialogue') {
         useSimulationStore.getState().resumeFromDialogue();
-      } else if (prev === 'animals_mounts' && modal !== 'animals_mounts') {
+      } else if (isAutoPausedModal(prev) && !isAutoPausedModal(modal)) {
         useSimulationStore.getState().resumeFromModal();
       }
 
-      if (modal === 'animals_mounts' && prev !== 'animals_mounts') {
+      if (isAutoPausedModal(modal) && !isAutoPausedModal(prev)) {
         useSimulationStore.getState().pauseForModal();
       }
 
@@ -736,7 +1020,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       const prev = get().activeModal;
       if (prev === 'dialogue') {
         useSimulationStore.getState().resumeFromDialogue();
-      } else if (prev === 'animals_mounts') {
+      } else if (isAutoPausedModal(prev)) {
         useSimulationStore.getState().resumeFromModal();
       }
       set({
@@ -796,7 +1080,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       const prev = get().activeModal;
       if (prev === 'dialogue') {
         useSimulationStore.getState().resumeFromDialogue();
-      } else if (prev === 'animals_mounts') {
+      } else if (isAutoPausedModal(prev)) {
         useSimulationStore.getState().resumeFromModal();
       }
       set({
@@ -808,7 +1092,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
 
     openDialogueWithNpc: (id) => {
       const prev = get().activeModal;
-      if (prev === 'animals_mounts') {
+      if (isAutoPausedModal(prev)) {
         useSimulationStore.getState().resumeFromModal();
       }
       const sim = useSimulationStore.getState();
@@ -1224,6 +1508,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       const familyDelta = activeFamilyManager.exportFamilyDelta();
       const ecosystemDelta = activeEcosystemManager.exportEcosystemDelta();
       const animalDelta = activeAnimalManager.exportAnimalDelta();
+      const magicDelta = activeMagicManager.exportMagicDelta();
 
       const payload = serializeWorldState({
         slotId: DEFAULT_SAVE_SLOT,
@@ -1238,6 +1523,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
         familyDelta,
         ecosystemDelta,
         animalDelta,
+        magicDelta,
       });
 
       const res = await saveWorldToIndexedDB(payload);
@@ -1247,7 +1533,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       useSimulationStore
         .getState()
         .logWorldEvent(
-          `Saved World Schema v${WORLD_SAVE_SCHEMA_VERSION} to IndexedDB (${kb} KB · ${payload.unlockedWaystoneIds.length} Waystones · ${deltaCount} Chunk Deltas · ${npcDeltaCount} NPC Deltas · Nature, Livestock, Pets & Mounts synced).`
+          `Saved World Schema v${WORLD_SAVE_SCHEMA_VERSION} to IndexedDB (${kb} KB · ${payload.unlockedWaystoneIds.length} Waystones · ${deltaCount} Chunk Deltas · ${npcDeltaCount} NPC Deltas · Magic, Grimoires, Weapons & Apprenticeships synced).`
         );
 
       set({
@@ -1260,7 +1546,7 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
           deltaCount,
           npcDeltaCount,
         },
-        statusBanner: `Saved Schema v2 to IndexedDB (${kb} KB · Nature & Animals saved).`,
+        statusBanner: `Saved Schema v2 to IndexedDB (${kb} KB · Magic & Grimoires saved).`,
       });
     },
 
@@ -1325,6 +1611,16 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       });
       activeAnimalManager.applyAnimalDelta(loaded.animalDelta);
 
+      activeMagicManager = new MagicWorldManager({
+        world: activeWorld,
+        population: activeLodManager.population,
+        economy: activeEconomyManager,
+        relationships: activeLodManager.relationships,
+        reputation: activeLodManager.reputation,
+        seedStarters: loaded.magicDelta === undefined,
+      });
+      activeMagicManager.applyMagicDelta(loaded.magicDelta);
+
       lastOutdoorPosition = { ...loaded.playerPosition };
       activeLodManager.syncWithStreaming(metrics, loaded.playerPosition, true);
       const refreshedNearby = activeLodManager.getNearbyNpcs(loaded.playerPosition, 18);
@@ -1335,11 +1631,12 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
       syncSimulationWeatherForPos(loaded.playerPosition);
 
       const restoredMount = activeAnimalManager.mounts.getActiveMount();
+      const restoredMagic = activeMagicManager.magic.getVitals();
 
       useSimulationStore
         .getState()
         .logWorldEvent(
-          `Restored Schema v${loaded.schemaVersion} world "${loaded.metadata.seed}" (${loaded.unlockedWaystoneIds.length} Waystones, ${Object.keys(loaded.chunkDeltas).length} Chunk Deltas, ${restoredNpcs} NPC Deltas, Nature & Animals restored).`
+          `Restored Schema v${loaded.schemaVersion} world "${loaded.metadata.seed}" (${loaded.unlockedWaystoneIds.length} Waystones, ${Object.keys(loaded.chunkDeltas).length} Chunk Deltas, ${restoredNpcs} NPC Deltas, Magic & Grimoires restored).`
         );
 
       set({
@@ -1353,6 +1650,13 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
         deltaCount: Object.keys(loaded.chunkDeltas).length,
         npcDeltaCount: restoredNpcs,
         playerGold: activeEconomyManager.getPlayerGold(),
+        playerMana: restoredMagic.mana,
+        playerMaxMana: restoredMagic.maxMana,
+        playerEnergy: restoredMagic.energy,
+        playerMaxEnergy: restoredMagic.maxEnergy,
+        playerHp: restoredMagic.hp,
+        playerMaxHp: restoredMagic.maxHp,
+        selectedSpellId: activeMagicManager.magic.getSelectedSpellId(),
         isMounted: activeAnimalManager.mounts.getIsMounted(),
         mountStamina: restoredMount?.stamina ?? 0,
         mountMaxStamina: restoredMount?.maxStamina ?? 100,
@@ -1362,7 +1666,8 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
         familyRevision: get().familyRevision + 1,
         ecosystemRevision: get().ecosystemRevision + 1,
         animalsRevision: get().animalsRevision + 1,
-        statusBanner: `Restored Schema v2 save (${restoredNpcs} NPC minds, Nature, Livestock, Pets & Mounts restored).`,
+        magicRevision: get().magicRevision + 1,
+        statusBanner: `Restored Schema v2 save (${restoredNpcs} NPC minds, Nature, Animals, Magic & Grimoires restored).`,
       });
     },
 
@@ -2148,6 +2453,439 @@ export const useWorldStore = create<WorldExplorerState>((set, get) => {
         set((s) => ({
           animalsRevision: s.animalsRevision + 1,
           economyRevision: s.economyRevision + 1,
+        }));
+      }
+      return res;
+    },
+
+    // =========================================================================
+    // PHASE 7: MASSIVE MAGIC (100+ SPELLS), WEAPONS, GRIMOIRES & MASTERS
+    // =========================================================================
+    getMagicVitals: () => activeMagicManager.magic.getVitals(),
+    getMagicBuffs: () => activeMagicManager.magic.getBuffs(),
+    getActiveSpellCast: () => activeMagicManager.magic.getActiveCast(),
+    getActiveSpellVfx: () => activeMagicManager.magic.getActiveVfx(),
+    getAllCatalogSpells: () => activeMagicManager.magic.getAllCatalogSpells(),
+    getLearnedSpells: () => activeMagicManager.magic.getLearnedSpells(),
+    getLearnedSpellIds: () => activeMagicManager.magic.getLearnedSpellIds(),
+    getHotbarSpellIds: () => activeMagicManager.magic.getHotbarSpellIds(),
+    getSpellMastery: (spellId) => activeMagicManager.magic.getSpellMastery(spellId),
+    getEffectiveSpellMetrics: (spellId) => activeMagicManager.magic.getEffectiveSpellMetrics(spellId),
+    getSpellCooldownRemaining: (spellId) => activeMagicManager.magic.getSpellCooldownRemaining(spellId),
+    getBranchProficiencies: () => activeMagicManager.magic.getAllBranchProficiencies(),
+    getAvailableManaCrystalCount: () => activeMagicManager.getAvailableManaCrystalCount(),
+    getLastOvernightMagicReport: () => activeMagicManager.getLastOvernightReport(),
+
+    selectActiveSpell: (spellId) => {
+      if (activeMagicManager.magic.selectSpell(spellId)) {
+        set((s) => ({
+          selectedSpellId: activeMagicManager.magic.getSelectedSpellId(),
+          magicRevision: s.magicRevision + 1,
+        }));
+      }
+    },
+
+    equipSpellToHotbar: (spellId, slotIndex) => {
+      if (activeMagicManager.magic.equipSpellToHotbar(spellId, slotIndex)) {
+        set((s) => ({
+          selectedSpellId: activeMagicManager.magic.getSelectedSpellId(),
+          magicRevision: s.magicRevision + 1,
+        }));
+      }
+    },
+
+    castSpellNow: (spellId, instant = true) => {
+      const state = get();
+      const targetSpellId = spellId ?? state.selectedSpellId;
+      if (targetSpellId === null) {
+        return { ok: false, message: 'No spell selected on hotbar.' };
+      }
+      const dir =
+        state.facing === 'up'
+          ? { dx: 0, dy: -4 }
+          : state.facing === 'down'
+            ? { dx: 0, dy: 4 }
+            : state.facing === 'left'
+              ? { dx: -4, dy: 0 }
+              : { dx: 4, dy: 0 };
+      const nearest = findNearestSettlement(state.world, state.playerPosition);
+      const settlement = state.world.settlementById.get(nearest.id);
+      const isInLawfulCity =
+        settlement !== undefined &&
+        Math.hypot(
+          settlement.center.x - state.playerPosition.x,
+          settlement.center.y - state.playerPosition.y
+        ) <= settlement.radius + 4;
+
+      const outcome = activeMagicManager.magic.castSpell({
+        spellId: targetSpellId,
+        origin: state.playerPosition,
+        targetPos: {
+          x: state.playerPosition.x + dir.dx,
+          y: state.playerPosition.y + dir.dy,
+        },
+        isInLawfulCity,
+        instantResolve: instant,
+        hooks: buildSpellWorldHooks(),
+      });
+
+      const v = activeMagicManager.magic.getVitals();
+      if (outcome.ok) {
+        useSimulationStore.getState().logWorldEvent(outcome.message);
+      }
+      set((s) => ({
+        playerMana: v.mana,
+        playerMaxMana: v.maxMana,
+        playerEnergy: v.energy,
+        playerMaxEnergy: v.maxEnergy,
+        playerHp: v.hp,
+        playerMaxHp: v.maxHp,
+        magicRevision: s.magicRevision + 1,
+        statusBanner: outcome.message,
+      }));
+      return outcome;
+    },
+
+    consumeMagicSatchelItem: (itemKey) => {
+      const res = activeMagicManager.drinkOrEatConsumableFromSatchel(itemKey);
+      const v = activeMagicManager.magic.getVitals();
+      set((s) => ({
+        playerMana: v.mana,
+        playerMaxMana: v.maxMana,
+        playerEnergy: v.energy,
+        playerMaxEnergy: v.maxEnergy,
+        playerHp: v.hp,
+        playerMaxHp: v.maxHp,
+        magicRevision: s.magicRevision + 1,
+        economyRevision: s.economyRevision + 1,
+        statusBanner: res.message,
+      }));
+      return res;
+    },
+
+    getOwnedWeapons: () => activeMagicManager.enchanting.getOwnedWeapons(),
+    getEquippedWeaponStats: () => {
+      const equipped = activeMagicManager.enchanting.getEquippedWeapon();
+      if (equipped === null) return null;
+      const buffs = activeMagicManager.magic.getBuffs();
+      return activeMagicManager.enchanting.getComputedWeaponStats(equipped.instanceId, {
+        element: buffs.weaponInfusionElement,
+        bonusDamage: buffs.weaponInfusionBonusDamage,
+      });
+    },
+    getWeaponStatsById: (instanceId) => {
+      const buffs = activeMagicManager.magic.getBuffs();
+      return activeMagicManager.enchanting.getComputedWeaponStats(instanceId, {
+        element: buffs.weaponInfusionElement,
+        bonusDamage: buffs.weaponInfusionBonusDamage,
+      });
+    },
+    getOwnedRunes: () => activeMagicManager.enchanting.getOwnedRunes(),
+    getWeaponArtCooldownRemaining: (instanceId) =>
+      activeMagicManager.enchanting.getWeaponArtCooldownRemaining(instanceId),
+
+    equipMagicWeapon: (instanceId) => {
+      const res = activeMagicManager.enchanting.equipWeapon(instanceId);
+      if (res.ok) {
+        set((s) => ({ magicRevision: s.magicRevision + 1, statusBanner: res.message }));
+      }
+      return res;
+    },
+
+    buyMagicWeapon: (weaponKey) => {
+      const res = activeMagicManager.buyMagicWeapon(weaponKey);
+      if (res.ok) {
+        useSimulationStore.getState().logWorldEvent(res.message);
+        set((s) => ({
+          playerGold: activeEconomyManager.getPlayerGold(),
+          magicRevision: s.magicRevision + 1,
+          economyRevision: s.economyRevision + 1,
+          statusBanner: res.message,
+        }));
+      }
+      return res;
+    },
+
+    buyRuneCrystal: (runeId) => {
+      const res = activeMagicManager.buyRune(runeId);
+      if (res.ok) {
+        useSimulationStore.getState().logWorldEvent(res.message);
+        set((s) => ({
+          playerGold: activeEconomyManager.getPlayerGold(),
+          magicRevision: s.magicRevision + 1,
+          economyRevision: s.economyRevision + 1,
+          statusBanner: res.message,
+        }));
+      }
+      return res;
+    },
+
+    socketRuneIntoWeapon: (instanceId, runeId) => {
+      const res = activeMagicManager.enchanting.socketRune(instanceId, runeId);
+      if (res.ok) {
+        useSimulationStore.getState().logWorldEvent(res.message);
+        set((s) => ({ magicRevision: s.magicRevision + 1, statusBanner: res.message }));
+      }
+      return res;
+    },
+
+    unsocketRuneFromWeapon: (instanceId, socketIndex) => {
+      const res = activeMagicManager.enchanting.unsocketRune(instanceId, socketIndex);
+      if (res.ok) {
+        set((s) => ({ magicRevision: s.magicRevision + 1, statusBanner: res.message }));
+      }
+      return res;
+    },
+
+    enhanceMagicWeapon: (instanceId, mode) => {
+      const res = activeMagicManager.enhanceWeapon(instanceId, mode);
+      if (res.ok) {
+        useSimulationStore.getState().logWorldEvent(res.message);
+        set((s) => ({
+          playerGold: activeEconomyManager.getPlayerGold(),
+          magicRevision: s.magicRevision + 1,
+          economyRevision: s.economyRevision + 1,
+          statusBanner: res.message,
+        }));
+      }
+      return res;
+    },
+
+    enchantMagicWeaponElement: (instanceId, element) => {
+      const res = activeMagicManager.enchantWeaponElement(instanceId, element);
+      if (res.ok) {
+        useSimulationStore.getState().logWorldEvent(res.message);
+        set((s) => ({
+          playerGold: activeEconomyManager.getPlayerGold(),
+          magicRevision: s.magicRevision + 1,
+          economyRevision: s.economyRevision + 1,
+          statusBanner: res.message,
+        }));
+      }
+      return res;
+    },
+
+    executeEquippedWeaponArt: () => {
+      const res = activeMagicManager.executeEquippedWeaponArt();
+      const v = activeMagicManager.magic.getVitals();
+      if (res.ok) {
+        activeMagicManager.magic.emitCustomVfx({
+          label: res.artName ?? 'Weapon Art',
+          origin: get().playerPosition,
+          radiusTiles: Math.min(5, res.rangeTiles ?? 3.5),
+          color: res.vfxColor ?? '#f59e0b',
+          pattern: 'ring',
+        });
+        useSimulationStore.getState().logWorldEvent(res.message);
+      }
+      set((s) => ({
+        playerMana: v.mana,
+        playerMaxMana: v.maxMana,
+        playerEnergy: v.energy,
+        playerMaxEnergy: v.maxEnergy,
+        magicRevision: s.magicRevision + 1,
+        statusBanner: res.message,
+      }));
+      return res;
+    },
+
+    getAllBookAccessEvaluations: () => activeMagicManager.getAllBookAccessEvaluations(),
+    getAllGuildMemberships: () => activeMagicManager.grimoires.getAllGuildMemberships(),
+    hasStudiedBookChapter: (bookId, chapterNumber) =>
+      activeMagicManager.grimoires.hasStudiedChapter(bookId, chapterNumber),
+
+    joinRealmGuild: (membershipId) => {
+      const res = activeMagicManager.joinGuild(membershipId);
+      if (res.ok) {
+        useSimulationStore.getState().logSocialEvent(res.message);
+        set((s) => ({
+          playerGold: activeEconomyManager.getPlayerGold(),
+          magicRevision: s.magicRevision + 1,
+          economyRevision: s.economyRevision + 1,
+          populationRevision: s.populationRevision + 1,
+          statusBanner: res.message,
+        }));
+      }
+      return res;
+    },
+
+    promoteRealmGuildRank: (membershipId) => {
+      const res = activeMagicManager.promoteGuildRank(membershipId);
+      if (res.ok) {
+        useSimulationStore.getState().logSocialEvent(res.message);
+        set((s) => ({
+          playerGold: activeEconomyManager.getPlayerGold(),
+          magicRevision: s.magicRevision + 1,
+          economyRevision: s.economyRevision + 1,
+          populationRevision: s.populationRevision + 1,
+          statusBanner: res.message,
+        }));
+      }
+      return res;
+    },
+
+    purchaseGrimoireBook: (bookId) => {
+      const res = activeMagicManager.purchaseBook(bookId);
+      if (res.ok) {
+        useSimulationStore.getState().logWorldEvent(res.message);
+        set((s) => ({
+          playerGold: activeEconomyManager.getPlayerGold(),
+          magicRevision: s.magicRevision + 1,
+          economyRevision: s.economyRevision + 1,
+          statusBanner: res.message,
+        }));
+      }
+      return res;
+    },
+
+    borrowGuildGrimoire: (bookId) => {
+      const res = activeMagicManager.borrowBookFromGuildLibrary(bookId);
+      if (res.ok) {
+        useSimulationStore.getState().logWorldEvent(res.message);
+        set((s) => ({
+          magicRevision: s.magicRevision + 1,
+          statusBanner: res.message,
+        }));
+      }
+      return res;
+    },
+
+    discoverDungeonGrimoire: (bookId, dungeonRank) => {
+      const res = activeMagicManager.discoverDungeonRelic(bookId, dungeonRank);
+      if (res.ok) {
+        useSimulationStore.getState().logWorldEvent(res.message);
+        set((s) => ({
+          magicRevision: s.magicRevision + 1,
+          statusBanner: res.message,
+        }));
+      }
+      return res;
+    },
+
+    studyGrimoireChapter: (bookId, chapterNumber) => {
+      const res = activeMagicManager.studyBookChapter(bookId, chapterNumber);
+      const v = activeMagicManager.magic.getVitals();
+      if (res.ok) {
+        useSimulationStore.getState().logWorldEvent(res.message);
+      }
+      set((s) => ({
+        playerMana: v.mana,
+        playerMaxMana: v.maxMana,
+        playerEnergy: v.energy,
+        playerMaxEnergy: v.maxEnergy,
+        magicRevision: s.magicRevision + 1,
+        statusBanner: res.message,
+      }));
+      return res;
+    },
+
+    invokeSpellScrollBook: (bookId, mode) => {
+      const state = get();
+      const nearest = findNearestSettlement(state.world, state.playerPosition);
+      const settlement = state.world.settlementById.get(nearest.id);
+      const isInLawfulCity =
+        settlement !== undefined &&
+        Math.hypot(
+          settlement.center.x - state.playerPosition.x,
+          settlement.center.y - state.playerPosition.y
+        ) <= settlement.radius + 4;
+      const res = activeMagicManager.useScroll({
+        bookId,
+        mode,
+        origin: state.playerPosition,
+        isInLawfulCity,
+        hooks: buildSpellWorldHooks(),
+      });
+      const v = activeMagicManager.magic.getVitals();
+      if (res.ok) {
+        useSimulationStore.getState().logWorldEvent(res.message);
+      }
+      set((s) => ({
+        playerMana: v.mana,
+        playerMaxMana: v.maxMana,
+        playerEnergy: v.energy,
+        playerMaxEnergy: v.maxEnergy,
+        playerHp: v.hp,
+        playerMaxHp: v.maxHp,
+        magicRevision: s.magicRevision + 1,
+        statusBanner: res.message,
+      }));
+      return res;
+    },
+
+    getAllGrandMasters: () => activeMagicManager.apprenticeships.getAllMasters(),
+    getGrandMasterByNpcId: (npcId) => activeMagicManager.apprenticeships.getMasterByNpcId(npcId),
+    getAllApprenticeships: () => activeMagicManager.apprenticeships.getAllApprenticeships(),
+    getApprenticeshipForMaster: (masterId) =>
+      activeMagicManager.apprenticeships.getApprenticeship(masterId),
+    getBestApprenticeDiscountRatio: () =>
+      activeMagicManager.apprenticeships.getBestDiscountRatio(),
+    evaluateMasterEligibility: (masterId) =>
+      activeMagicManager.evaluateMasterEligibility(masterId),
+
+    attemptMasterTrial: (masterId) => {
+      const day = useSimulationStore.getState().clock.totalDaysElapsed;
+      const res = activeMagicManager.attemptMasterInitiationTrial(masterId, day);
+      if (res.ok) {
+        useSimulationStore.getState().logSocialEvent(res.message);
+        set((s) => ({
+          playerGold: activeEconomyManager.getPlayerGold(),
+          magicRevision: s.magicRevision + 1,
+          economyRevision: s.economyRevision + 1,
+          populationRevision: s.populationRevision + 1,
+          statusBanner: res.message,
+        }));
+      }
+      return res;
+    },
+
+    requestMasterApprenticeship: (masterId) => {
+      const day = useSimulationStore.getState().clock.totalDaysElapsed;
+      const res = activeMagicManager.requestMasterApprenticeship(masterId, day);
+      if (res.ok) {
+        useSimulationStore.getState().logSocialEvent(res.message);
+        set((s) => ({
+          magicRevision: s.magicRevision + 1,
+          populationRevision: s.populationRevision + 1,
+          npcDeltaCount: Object.keys(activeLodManager.exportNpcDeltas()).length,
+          statusBanner: res.message,
+        }));
+      }
+      return res;
+    },
+
+    trainWithGrandMaster: (masterId) => {
+      const day = useSimulationStore.getState().clock.totalDaysElapsed;
+      const res = activeMagicManager.trainWithMaster(masterId, day);
+      const v = activeMagicManager.magic.getVitals();
+      if (res.ok) {
+        useSimulationStore.getState().logSocialEvent(res.message);
+        set((s) => ({
+          playerGold: activeEconomyManager.getPlayerGold(),
+          playerMana: v.mana,
+          playerMaxMana: v.maxMana,
+          playerEnergy: v.energy,
+          playerMaxEnergy: v.maxEnergy,
+          magicRevision: s.magicRevision + 1,
+          economyRevision: s.economyRevision + 1,
+          populationRevision: s.populationRevision + 1,
+          statusBanner: res.message,
+        }));
+      }
+      return res;
+    },
+
+    completeMasterTask: (masterId, taskId) => {
+      const day = useSimulationStore.getState().clock.totalDaysElapsed;
+      const res = activeMagicManager.completeMasterSuccessionTask(masterId, taskId, day);
+      if (res.ok) {
+        useSimulationStore.getState().logSocialEvent(res.message);
+        set((s) => ({
+          playerGold: activeEconomyManager.getPlayerGold(),
+          magicRevision: s.magicRevision + 1,
+          economyRevision: s.economyRevision + 1,
+          populationRevision: s.populationRevision + 1,
+          statusBanner: res.message,
         }));
       }
       return res;

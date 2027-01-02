@@ -150,6 +150,15 @@ export function LocalExplorerCanvas({ touchMoveVectorRef }: LocalExplorerCanvasP
       } else if (key === 'h') {
         e.preventDefault();
         useWorldStore.getState().whistleSummonMount();
+      } else if (key === 'q') {
+        e.preventDefault();
+        useWorldStore.getState().castSpellNow();
+      } else if (key === 'r') {
+        e.preventDefault();
+        useWorldStore.getState().executeEquippedWeaponArt();
+      } else if (key === 'g') {
+        e.preventDefault();
+        useWorldStore.getState().openModal('magic_grimoire');
       }
     };
 
@@ -169,7 +178,7 @@ export function LocalExplorerCanvas({ touchMoveVectorRef }: LocalExplorerCanvasP
     };
   }, []);
 
-  // Main fixed-1x game loop + Canvas 2D streamed chunk, NPC, pet, mount & weather renderer
+  // Main fixed-1x game loop + Canvas 2D streamed chunk, NPC, pet, mount, magic FX & weather renderer
   useEffect(() => {
     let rafId = 0;
     let lastTimeMs = performance.now();
@@ -213,6 +222,7 @@ export function LocalExplorerCanvas({ touchMoveVectorRef }: LocalExplorerCanvasP
         const ctx = canvas.getContext('2d');
         if (ctx !== null) {
           const worldState = useWorldStore.getState();
+          const magicBuffs = worldState.getMagicBuffs();
           renderer.render({
             ctx,
             width: canvas.width,
@@ -234,6 +244,9 @@ export function LocalExplorerCanvas({ touchMoveVectorRef }: LocalExplorerCanvasP
             activePet: worldState.getActivePet(),
             activeMount: worldState.getActiveMount(),
             isMounted: worldState.isMounted,
+            activeSpellVfx: worldState.getActiveSpellVfx(),
+            spellLightRadiusTiles: magicBuffs.lightRadiusTiles,
+            isPlayerInvisible: magicBuffs.invisibilityRemainingSec > 0,
           });
         }
       }

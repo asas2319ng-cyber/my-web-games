@@ -15,3 +15,4 @@ export * from '@/simulation/economy';
 export * from '@/simulation/family';
 export * from '@/simulation/ecosystem';
 export * from '@/simulation/animals';
+export * from '@/simulation/magic';

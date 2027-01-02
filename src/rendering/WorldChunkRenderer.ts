@@ -1,5 +1,6 @@
 import { ClockSnapshot, NpcId, Season, WaystoneId } from '@/core';
 import {
+  ActiveSpellVfx,
   CompanionPet,
   FarmPlotState,
   MOUNT_SPECS,
@@ -308,6 +309,9 @@ export class WorldChunkRenderer {
     readonly activePet?: CompanionPet | null;
     readonly activeMount?: RidingMount | null;
     readonly isMounted?: boolean;
+    readonly activeSpellVfx?: readonly ActiveSpellVfx[];
+    readonly spellLightRadiusTiles?: number;
+    readonly isPlayerInvisible?: boolean;
   }): void {
     const {
       ctx,
@@ -330,6 +334,9 @@ export class WorldChunkRenderer {
       activePet = null,
       activeMount = null,
       isMounted = false,
+      activeSpellVfx = [],
+      spellLightRadiusTiles = 0,
+      isPlayerInvisible = false,
     } = params;
 
     if (this.cachedSeason !== clock.season) {
@@ -556,6 +563,85 @@ export class WorldChunkRenderer {
       ctx.strokeRect(sx - tw * 0.5, sy - 10, tw, 20);
       ctx.fillStyle = '#fde68a';
       ctx.fillText(badge, sx, sy + 4);
+    }
+
+    // 4.5. Live Phase 7 Spell VFX, Radiant Lantern Halo & Shadow Invisibility Aura
+    if (isPlayerInvisible) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(168, 85, 247, 0.7)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(playerScreenX, playerScreenY - 4, 15 + Math.sin(elapsedSeconds * 5) * 2, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (spellLightRadiusTiles > 0) {
+      const pxRadius = Math.min(260, spellLightRadiusTiles * TILE_PX * 0.65);
+      const grad = ctx.createRadialGradient(
+        playerScreenX,
+        playerScreenY - 4,
+        8,
+        playerScreenX,
+        playerScreenY - 4,
+        pxRadius
+      );
+      grad.addColorStop(0, 'rgba(254, 240, 138, 0.28)');
+      grad.addColorStop(0.55, 'rgba(250, 204, 21, 0.11)');
+      grad.addColorStop(1, 'rgba(250, 204, 21, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(playerScreenX, playerScreenY - 4, pxRadius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    for (const fx of activeSpellVfx) {
+      const progress = 1 - Math.max(0, Math.min(1, fx.remainingSec / Math.max(0.1, fx.totalSec)));
+      const alpha = Math.max(0, 1 - progress);
+      const sx = Math.round(fx.target.x * TILE_PX - camOriginPxX);
+      const sy = Math.round(fx.target.y * TILE_PX - camOriginPxY);
+      const ox = Math.round(fx.origin.x * TILE_PX - camOriginPxX);
+      const oy = Math.round(fx.origin.y * TILE_PX - camOriginPxY);
+      const baseR = Math.max(18, fx.radiusTiles * TILE_PX);
+
+      ctx.save();
+      ctx.globalAlpha = alpha * 0.85;
+      ctx.strokeStyle = fx.color;
+      ctx.fillStyle = fx.color;
+
+      if (fx.pattern === 'grid') {
+        const side = Math.round(baseR * 2);
+        ctx.lineWidth = 2;
+        ctx.strokeRect(sx - side * 0.5, sy - side * 0.5, side, side);
+        ctx.globalAlpha = alpha * 0.22;
+        ctx.fillRect(sx - side * 0.5, sy - side * 0.5, side, side);
+      } else if (fx.pattern === 'beam') {
+        ctx.lineWidth = 5 * (1 - progress * 0.5);
+        ctx.beginPath();
+        ctx.moveTo(ox, oy - 4);
+        ctx.lineTo(sx, sy - 4);
+        ctx.stroke();
+      } else if (fx.pattern === 'sigil') {
+        const r = baseR * (0.45 + progress * 0.65);
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(sx, sy, r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(sx, sy, r * 0.62, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        const r = baseR * (0.3 + progress * 0.85);
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(sx, sy, r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = alpha * 0.18;
+        ctx.beginPath();
+        ctx.arc(sx, sy, r * 0.85, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
     }
 
     // 5. Daylight Tint & Live Regional Weather Visuals
